@@ -3,11 +3,15 @@
 **Evidence-Centric Interactive Visualization & MCP Server for Bottom-Up and Top-Down Proteomics**
 
 [![Paper](https://img.shields.io/badge/ChemRxiv-10.26434%2Fchemrxiv.15012582%2Fv1-0d9488)](https://doi.org/10.26434/chemrxiv.15012582/v1)
-[![MSRyzen](https://img.shields.io/badge/MSRyzen-Agent%20Platform-2563eb)](https://github.com/AISI-MS/msryzen)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-msryzen--viewer.aisi--mz.xyz-16a34a)](https://msryzen-viewer.aisi-mz.xyz)
+[![MSRyzen Demo](https://img.shields.io/badge/MSRyzen%20Demo-msryzen.aisi--mz.xyz-2563eb)](https://msryzen.aisi-mz.xyz)
+[![MSRyzen Repo](https://img.shields.io/badge/Repo-MSRyzen-64748b)](https://github.com/AISI-MS/msryzen)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776ab)](#quick-start)
 
 Proteo-Viewer is a local-first proteomics visualization web application with a built-in **Streamable HTTP MCP Server** (`/mcp/`). It works both **standalone** (native browser upload, local folder import, and interactive spectral/sequence inspection) and as an **external MCP visualization service** for [MSRyzen](https://github.com/AISI-MS/msryzen) or any MCP-compatible AI agent.
 
+> **Online Demo:** Explore the preloaded datasets at **[msryzen-viewer.aisi-mz.xyz](https://msryzen-viewer.aisi-mz.xyz)** (and try the agent workbench at **[msryzen.aisi-mz.xyz](https://msryzen.aisi-mz.xyz)**).
+>
 > **Paper:** Yucheng Liao, Jubao Cheng, Zexu Xiao, Tao Yi, Jiaxiang Ding, Weijie Zhang. *MSRyzen: An Agentic Platform for Unified Proteomics Analysis and Evidence-Centric Visualization.* ChemRxiv (2026). [https://doi.org/10.26434/chemrxiv.15012582/v1](https://doi.org/10.26434/chemrxiv.15012582/v1)
 
 ---
