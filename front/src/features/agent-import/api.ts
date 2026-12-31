@@ -79,6 +79,59 @@ export async function reworkAgentImportCase(
   return data;
 }
 
+export interface AgentModelSettingsOut {
+  base_url: string;
+  model: string;
+  has_api_key: boolean;
+  api_key_masked: string | null;
+  reasoning_effort: string;
+  max_output_tokens: number;
+  configured: boolean;
+  editable: boolean;
+  mcp_agent_import_enabled: boolean;
+  source: string;
+}
+
+export interface AgentModelSettingsUpdateIn {
+  base_url: string;
+  model: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+  reasoning_effort?: string;
+  max_output_tokens?: number;
+}
+
+export interface AgentModelTestOut {
+  ok: boolean;
+  status: number | null;
+  latency_ms: number;
+  model?: string;
+  error?: string;
+}
+
+export async function fetchAgentModelSettings(): Promise<AgentModelSettingsOut> {
+  const { data } = await api.get<AgentModelSettingsOut>("/agent-import/model-settings");
+  return data;
+}
+
+export async function saveAgentModelSettings(
+  payload: AgentModelSettingsUpdateIn,
+): Promise<AgentModelSettingsOut> {
+  const { data } = await api.put<AgentModelSettingsOut>("/agent-import/model-settings", payload);
+  return data;
+}
+
+export async function testAgentModelSettings(payload: {
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+}): Promise<AgentModelTestOut> {
+  const { data } = await api.post<AgentModelTestOut>("/agent-import/model-settings/test", payload, {
+    timeout: 30_000,
+  });
+  return data;
+}
+
 export async function stopAgentImportCase(caseId: string): Promise<AgentImportCaseOut> {
   const { data } = await api.post<AgentImportCaseOut>(`/agent-import-cases/${caseId}/stop`);
   return data;

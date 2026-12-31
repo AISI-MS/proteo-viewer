@@ -34,6 +34,11 @@ from app.dataset_capabilities import (
 from app.dataset_ingest_root import resolve_ingest_root
 from app.fingerprint import compute_dataset_metadata_fingerprint
 from app.import_types import ImportType
+from app.mcp_agent_import import (
+    get_visualization_request_sync,
+    live_agent_capabilities_sync,
+    submit_visualization_request_sync,
+)
 from app.schemas import DatasetOut
 from app.services import import_jobs
 from app.services.import_planner import ImportLayoutError, plan_zip_ingest
@@ -540,11 +545,13 @@ async def _poll_import_job(
 
 
 async def _tool_viewer_status() -> dict[str, Any]:
+    live_caps = await asyncio.to_thread(live_agent_capabilities_sync)
     return {
         "status": "ok",
         "version": APP_VERSION,
         "public_base_url": resolve_public_base_url(),
         "supported_import_types": list(_SUPPORTED_IMPORT_TYPES),
+        **live_caps,
     }
 
 
@@ -602,21 +609,59 @@ async def _tool_get_dataset_link(
     )
 
 
+async def _tool_submit_visualization_request(
+    source_path: str,
+    goal: str | None = None,
+    data_type: str = "AUTO",
+    format_name: str = "Unknown format",
+    recipe_id: str | None = None,
+) -> dict[str, Any]:
+    resolved = await asyncio.to_thread(_validate_source_path, source_path)
+    return await asyncio.to_thread(
+        submit_visualization_request_sync,
+        resolved_source=resolved,
+        public_base=resolve_public_base_url(),
+        goal=goal,
+        data_type=data_type,
+        format_name=format_name,
+        recipe_id=recipe_id,
+    )
+
+
+async def _tool_get_visualization_request(request_id: str) -> dict[str, Any]:
+    return await asyncio.to_thread(
+        get_visualization_request_sync,
+        request_id=request_id,
+        public_base=resolve_public_base_url(),
+        dataset_url_fn=_dataset_url,
+        views_for_slug_fn=_views_payload_for_slug_sync,
+    )
+
+
 def create_mcp_server() -> FastMCP:
-    """Create the FastMCP instance exposing strictly the 4 high-level semantic tools."""
+    """Create the FastMCP instance exposing the 4 core tools plus opt-in async adaptation tools."""
+    agent_import_active = bool(settings.mcp_agent_import_enabled and settings.agent_import_enabled)
+    instructions = (
+        "Proteo-Viewer MCP server. Use viewer_status to inspect health and supported import types, "
+        "list_datasets to browse imported datasets, import_dataset to import a known-format local directory, "
+        "and get_dataset_link to generate validated deep links."
+    )
+    if agent_import_active:
+        instructions += (
+            " For unknown or custom proteomics result formats not accepted by import_dataset, "
+            "call submit_visualization_request (async, returns review_url) and poll with "
+            "get_visualization_request; publication requires human approval at review_url."
+        )
     server = FastMCP(
         name="proteo-viewer",
-        instructions=(
-            "Proteo-Viewer MCP server. Use viewer_status to inspect health and supported import types, "
-            "list_datasets to browse imported datasets, import_dataset to import a local directory, "
-            "and get_dataset_link to generate validated deep links."
-        ),
+        instructions=instructions,
         streamable_http_path="/",
         stateless_http=True,
         transport_security=_transport_security_settings(),
     )
     read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True)
     idempotent_write = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True)
+    async_submit = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
     server.add_tool(
         _tool_viewer_status,
         name="viewer_status",
@@ -647,6 +692,40 @@ def create_mcp_server() -> FastMCP:
         ),
         annotations=read_only,
     )
+    if agent_import_active:
+        server.add_tool(
+            _tool_submit_visualization_request,
+            name="submit_visualization_request",
+            description=(
+                "Asynchronously submit an unknown-format or custom proteomics result directory for "
+                "AI-assisted visualization adaptation (Agent Case). Returns request_id and review_url "
+                "immediately without blocking; final dataset publication requires user approval at review_url."
+            ),
+            annotations=async_submit,
+        )
+        server.add_tool(
+            _tool_get_visualization_request,
+            name="get_visualization_request",
+            description=(
+                "Check the status, clarification questions, verification summary, review_url, and "
+                "published dataset_url/views for an async visualization request."
+            ),
+            annotations=read_only,
+        )
+    @server.resource("viewer://formats", name="formats", description="Live catalog of built-in and Agent-integrated visualization formats.", mime_type="application/json")
+    async def _resource_formats() -> str:
+        status = await _tool_viewer_status()
+        return json.dumps(
+            {
+                "supported_import_types": status["supported_import_types"],
+                "integrated_formats": status.get("integrated_formats", []),
+                "available_view_catalog": status.get("available_view_catalog", []),
+                "catalog_revision": status.get("catalog_revision", 0),
+                "catalog_digest": status.get("catalog_digest", ""),
+            },
+            ensure_ascii=False,
+        )
+
     return server
 
 

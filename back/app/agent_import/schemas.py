@@ -59,6 +59,8 @@ class AgentCaseOut(BaseModel):
     verification: dict[str, Any] | None
     dataset_id: int | None
     dataset_slug: str | None
+    preview_dataset_id: int | None = None
+    preview_dataset_slug: str | None = None
     created_at: str
     updated_at: str
     deadline_at: str | None = None

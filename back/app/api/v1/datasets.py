@@ -205,6 +205,7 @@ def list_datasets(session: Session = Depends(get_db)) -> list[DatasetOut]:
                 analysis_mode, status, source_software, source_root,
                 created_at, capabilities, extra_metadata
             FROM datasets
+            WHERE visibility = 'PUBLIC'
             ORDER BY dataset_id
             """
         )

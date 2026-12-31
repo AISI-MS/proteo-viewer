@@ -29,6 +29,8 @@ TransformId = Literal[
     "singleton_list",
     "first_semicolon_value",
     "plus_marker_to_bool",
+    "extract_scan_number",
+    "signed_label_is_decoy",
 ]
 RelationshipKind = Literal[
     "identification_to_spectrum",

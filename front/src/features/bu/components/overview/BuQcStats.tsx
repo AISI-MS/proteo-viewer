@@ -19,6 +19,14 @@ export function BuQcStats({ overview }: { overview: BuOverviewOut }) {
   const qc = overview.qc.aggregated ?? {};
   const importedMatches = overview.import_stats.imported_matches ?? overview.import_stats.matches_imported;
   const isDiaclip = isDiaclipSourceSoftware(overview.source_software);
+  const hasAnyMetric =
+    (overview.q_value_cutoff !== null && overview.q_value_cutoff !== undefined) ||
+    (importedMatches !== null && importedMatches !== undefined && importedMatches !== "") ||
+    QC_FIELDS.some((field) => {
+      const value = qc[field.key];
+      return value !== null && value !== undefined && value !== "";
+    });
+  if (!hasAnyMetric) return null;
 
   return (
     <Card>

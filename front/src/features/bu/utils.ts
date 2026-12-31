@@ -15,7 +15,9 @@ export function isDiaclipSourceSoftware(sourceSoftware: string | null | undefine
 
 export function formatSourceSoftwareName(sourceSoftware: string | null | undefined): string | null {
   if (!sourceSoftware) return null;
-  return isDiaclipSourceSoftware(sourceSoftware) ? DIACLIP_DISPLAY_NAME : sourceSoftware;
+  if (isDiaclipSourceSoftware(sourceSoftware)) return DIACLIP_DISPLAY_NAME;
+  if (sourceSoftware === "Agent-ZP") return "Adaptive Format";
+  return sourceSoftware;
 }
 
 export function getBuDatasetDisplayDescription(dataset: DatasetOut): string {

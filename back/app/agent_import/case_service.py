@@ -859,6 +859,9 @@ class CaseService:
         return self.get_case(case_id)
 
     def request_rework(self, case_id: str, *, feedback: str, expected_version: int) -> CaseRecord:
+        from app.agent_import.import_recipes import detach_case_recipe_tx
+        from app.agent_import.preview_store import discard_case_previews_tx
+
         note = feedback.strip()
         if not note:
             raise AgentImportError("AGENT_REWORK_REQUIRED", "Rework feedback is required.", status_code=422)
@@ -867,6 +870,11 @@ class CaseService:
         if current.status != CaseStatus.READY_FOR_REVIEW:
             raise AgentImportError("AGENT_CASE_STATE_CONFLICT", "Case is not ready for review.", status_code=409)
         revision = current.context_revision + 1
+
+        def _cleanup_rework(connection: Any) -> None:
+            discard_case_previews_tx(connection, case_id)
+            detach_case_recipe_tx(connection, case_id)
+
         return self._transition(
             current,
             CaseStatus.ANALYZING,
@@ -882,6 +890,7 @@ class CaseService:
             },
             release_lease=True,
             message_context_revision=revision,
+            on_commit_tx=_cleanup_rework,
         )
 
     def mark_success(
@@ -912,6 +921,8 @@ class CaseService:
         )
 
     def request_stop(self, case_id: str) -> CaseRecord:
+        from app.agent_import.preview_store import discard_case_previews_tx
+
         current = self.get_case(case_id)
         if current.status in TERMINAL_STATUSES:
             return current
@@ -928,9 +939,12 @@ class CaseService:
             sender_type="SYSTEM",
             updates={"stop_requested_at": _now()},
             release_lease=target == CaseStatus.STOPPED,
+            on_commit_tx=(lambda conn: discard_case_previews_tx(conn, case_id)) if target == CaseStatus.STOPPED else None,
         )
 
     def finish_stopping(self, case_id: str) -> CaseRecord:
+        from app.agent_import.preview_store import discard_case_previews_tx
+
         current = self.get_case(case_id)
         if current.status != CaseStatus.STOPPING:
             return current
@@ -941,6 +955,7 @@ class CaseService:
             payload={"event": "stopped"},
             sender_type="SYSTEM",
             release_lease=True,
+            on_commit_tx=lambda conn: discard_case_previews_tx(conn, case_id),
         )
 
     def list_notifications(self, *, workspace_id: str = DEFAULT_WORKSPACE_ID) -> list[NotificationRecord]:
@@ -979,6 +994,7 @@ class CaseService:
         updates: dict[str, Any] | None = None,
         release_lease: bool,
         message_context_revision: int | None = None,
+        on_commit_tx: Any | None = None,
     ) -> CaseRecord:
         now = _now()
         fields = {"status": target.value, "updated_at": now, **(updates or {})}
@@ -1028,6 +1044,8 @@ class CaseService:
                 )
             if fields.get("ever_published") == 1:
                 self._mark_legacy_published(connection, current.case_id)
+            if on_commit_tx is not None:
+                on_commit_tx(connection)
             self._append_message(
                 connection,
                 case_id=current.case_id,

@@ -295,11 +295,35 @@ def get_match_ms2(
     )
     annotation_warnings: list[str] = []
     annotation_status: _SpectrumAnnotationStatus
+    verified_scan = _explicit_ms2_scan(match, None)
+    is_agent_declarative = _json_object(dataset.get("capabilities")).get("import_mode") == "agent_declarative"
+    unrepresented_mods = bool(
+        is_agent_declarative
+        and not modified_sequence
+        and _json_object(match.get("extra_metadata")).get("modifications")
+    )
+    scan_mismatch = bool(
+        is_agent_declarative
+        and (rt is not None or verified_scan is None or selected_scan != verified_scan)
+    )
+    allow_live = _live_fragment_annotation_allowed(dataset) and not unrepresented_mods and not scan_mismatch
     if not _live_fragment_annotation_allowed(dataset):
         matched_ions = []
         annotation_status = "not_requested"
         annotation_warnings.append(
             "Fragment annotations were not supplied or approved for this Agent dataset; raw peaks only."
+        )
+    elif scan_mismatch:
+        matched_ions = []
+        annotation_status = "not_requested"
+        annotation_warnings.append(
+            "Selected spectrum differs from the verified identification MS2 scan; raw peaks only."
+        )
+    elif unrepresented_mods:
+        matched_ions = []
+        annotation_status = "unsupported_modification"
+        annotation_warnings.append(
+            "Identification has recorded modifications without parsable Modified.Sequence; raw peaks only."
         )
     elif not modified_sequence:
         annotation_status = "modification_data_missing"
@@ -307,11 +331,11 @@ def get_match_ms2(
             "Modified.Sequence is unavailable; live b/y masses were calculated "
             "from Stripped.Sequence only."
         )
-    elif "(unimod:" in modified_sequence.lower():
+    elif "(unimod:" in modified_sequence.lower() or "[" in modified_sequence:
         annotation_status = "modified"
     else:
         annotation_status = "unmodified"
-    if _live_fragment_annotation_allowed(dataset):
+    if allow_live:
         try:
             matched_ions = match_by_ions(
                 sequence=sequence,

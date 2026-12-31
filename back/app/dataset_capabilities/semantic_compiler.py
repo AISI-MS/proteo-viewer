@@ -56,13 +56,7 @@ def compile_semantic_capability_report(
         position_facts[1],
         spectrum_facts[1],
         _chromatogram_fact(semantic, spectrum_facts[0]),
-        EntityCapability(
-            entity="fragment_annotations",
-            state=FactState.MISSING,
-            count=0,
-            reason_code="SEMANTIC_FRAGMENT_ANNOTATIONS_ABSENT",
-            evidence_refs=["semantic.fragment_annotations:absent"],
-        ),
+        _fragment_annotation_fact(semantic, spectrum_facts[0]),
         _collection_fact("modifications", semantic.modifications, "semantic.modifications"),
         _decoy_fact(semantic),
         quantification_facts[0],
@@ -83,6 +77,70 @@ def compile_semantic_capability_report(
         warnings=_warnings(semantic),
     )
     return compile_capability_report(facts, requested_view_ids=requested_view_ids)
+
+
+def _fragment_annotation_fact(
+    semantic: SemanticDataset,
+    spectra_fact: EntityCapability,
+) -> EntityCapability:
+    """Derive live theoretical b/y eligibility only for chemically validated, spectrum-linked PSMs."""
+    if spectra_fact.state not in {FactState.DIRECT, FactState.DERIVED} or not semantic.identifications:
+        return EntityCapability(
+            entity="fragment_annotations",
+            state=FactState.MISSING,
+            count=0,
+            reason_code="SEMANTIC_FRAGMENT_ANNOTATIONS_ABSENT",
+            evidence_refs=["semantic.fragment_annotations:absent"],
+        )
+
+    from app.bu.services.modified_sequence import ModifiedSequenceError, parse_modified_sequence
+
+    peptides_by_id = {p.peptide_id: p for p in semantic.peptides}
+    mods_by_ident: dict[str, list[Any]] = {}
+    for mod in semantic.modifications:
+        if mod.identification_id:
+            mods_by_ident.setdefault(mod.identification_id, []).append(mod)
+
+    eligible_count = 0
+    for ident in semantic.identifications:
+        if ident.spectrum_link_state != "DIRECT" or not ident.spectrum_id:
+            continue
+        pep = peptides_by_id.get(ident.peptide_id or "")
+        seq = (pep.sequence if pep else "") or ""
+        pep_mods = getattr(pep, "modified_sequences", None) if pep else None
+        mod_seq = getattr(ident, "modified_sequence", None) or (pep_mods[0] if pep_mods else None)
+        if not seq:
+            continue
+        # Fail closed when modification records exist without a parsable modified_sequence representation.
+        if mods_by_ident.get(ident.identification_id) and not (mod_seq and mod_seq.strip()):
+            continue
+        try:
+            parse_modified_sequence(mod_seq, expected_sequence=seq)
+        except ModifiedSequenceError:
+            continue
+        eligible_count += 1
+
+    if eligible_count > 0:
+        return EntityCapability(
+            entity="fragment_annotations",
+            state=FactState.DERIVED,
+            derivation_id="viewer.fragment-annotation.theoretical-by.v1",
+            count=eligible_count,
+            reason_code="THEORETICAL_BY_ELIGIBLE",
+            evidence_refs=[
+                "semantic.identifications",
+                "verified.spectrum_links",
+                "verified.modification_semantics",
+            ],
+        )
+
+    return EntityCapability(
+        entity="fragment_annotations",
+        state=FactState.MISSING,
+        count=0,
+        reason_code="SEMANTIC_FRAGMENT_ANNOTATIONS_ABSENT",
+        evidence_refs=["semantic.fragment_annotations:absent"],
+    )
 
 
 def _collection_fact(

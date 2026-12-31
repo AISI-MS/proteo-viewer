@@ -10,6 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
+from app.api.v1.universal_compat import require_visible_dataset_id
 from app.bu.services import chromatogram_summary
 from app.schemas import BuChromatogramOut
 from app.services.mzml_scan_index import (
@@ -139,6 +140,7 @@ def mzml_spectrum(
     scan_number: int,
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    require_visible_dataset_id(session, dataset_id)
     try:
         spec, path_committed = get_spectrum_by_scan(session, dataset_id, run_id, scan_number)
     except (RunNotFoundError, MzmlFileNotFoundError, SpectrumNotFoundError) as exc:
@@ -172,6 +174,7 @@ def mzml_run_chromatogram(
     type: str = "tic",
     session: Session = Depends(get_db),
 ) -> BuChromatogramOut:
+    require_visible_dataset_id(session, dataset_id)
     if type not in {"tic", "bpc"}:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid_chromatogram_type")
     try:
@@ -238,6 +241,7 @@ def mzml_run_scan_index(
     limit: int = 500,
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    require_visible_dataset_id(session, dataset_id)
     if ms_level is not None and ms_level not in {1, 2}:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid_ms_level")
     if offset < 0 or limit <= 0:

@@ -182,6 +182,19 @@ _DATASET_FINGERPRINT_SQL: tuple[str, ...] = (
     """,
     "DROP INDEX IF EXISTS uq_datasets_source_zip_sha256",
     "ALTER TABLE datasets DROP COLUMN IF EXISTS source_zip_sha256",
+    "ALTER TABLE datasets ADD COLUMN IF NOT EXISTS visibility VARCHAR(20) NOT NULL DEFAULT 'PUBLIC'",
+    """
+    DO $$
+    BEGIN
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint WHERE conname = 'ck_datasets_visibility'
+        ) THEN
+            ALTER TABLE datasets
+            ADD CONSTRAINT ck_datasets_visibility CHECK (visibility IN ('PUBLIC', 'PREVIEW'));
+        END IF;
+    END $$;
+    """,
+    "CREATE INDEX IF NOT EXISTS ix_datasets_visibility_slug ON datasets (visibility, slug)",
 )
 
 _RUNS_METADATA_SQL: tuple[str, ...] = (
@@ -254,6 +267,7 @@ def find_dataset_with_fingerprint(
                     FROM datasets
                     WHERE source_dataset_fingerprint = :h
                       AND source_import_kind = :import_kind
+                      AND visibility = 'PUBLIC'
                     LIMIT 1
                     """
                 ),
@@ -1713,7 +1727,7 @@ def delete_dataset(slug: str, *, bypass_active_job_guard: bool = False) -> Delet
 
     with _db_engine.begin() as conn:
         row = conn.execute(
-            text("SELECT dataset_id FROM datasets WHERE slug = :slug"),
+            text("SELECT dataset_id FROM datasets WHERE slug = :slug AND visibility = 'PUBLIC'"),
             {"slug": slug},
         ).mappings().one_or_none()
         if row is None:

@@ -21,11 +21,16 @@ export function BuDatasetLayout({ dataset }: { dataset: DatasetOut }) {
   const location = useLocation();
   const capabilityReport = useDatasetCapability();
   const defaultQMax = getBuDefaultQMax(dataset);
+  const spectraCap = findDatasetViewCapability(capabilityReport, "spectra", "fragment_annotation");
   const tabs = [
     { to: `/datasets/${dataset.slug}`, label: "Overview", end: true },
     { to: `/datasets/${dataset.slug}/proteins`, label: "Proteins", viewIds: ["bu.proteins", "bu_proteins"] },
     { to: `/datasets/${dataset.slug}/peptides`, label: "Peptides", viewIds: ["bu.peptides", "bu_peptides"] },
-    { to: `/datasets/${dataset.slug}/matches`, label: "Matches", viewIds: ["bu.matches", "bu_matches"] },
+    {
+      to: `/datasets/${dataset.slug}/matches`,
+      label: spectraCap?.availability !== "DISABLED" ? "Matches & Spectra" : "Matches",
+      viewIds: ["bu.matches", "bu_matches"],
+    },
   ];
   const datasetHome = `/datasets/${dataset.slug}`;
   const activeDisabledView = tabs
@@ -66,9 +71,9 @@ export function BuDatasetLayout({ dataset }: { dataset: DatasetOut }) {
               end={tab.end}
               className={({ isActive }) =>
                 cn(
-                  "rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors",
+                  "rounded-lg px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors",
                   "hover:bg-accent hover:text-foreground",
-                  isActive && "bg-primary/10 text-primary",
+                  isActive && "bg-primary text-primary-foreground",
                 )
               }
             >

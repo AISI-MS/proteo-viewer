@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 import math
+import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
@@ -438,6 +439,45 @@ def _mapped_values(
     return result
 
 
+_SCAN_TOKEN_RE = re.compile(r"\bscan=(\d+)\b")
+
+
+def _extract_positive_scan_number(raw: Any) -> int:
+    """Parse integer scan or Thermo-style native ID containing exactly one positive scan=N token."""
+    if isinstance(raw, bool):
+        raise ValueError("boolean is not a scan number")
+    if isinstance(raw, int):
+        if raw <= 0:
+            raise ValueError("scan number must be positive")
+        return raw
+    text_val = str(raw).strip()
+    if text_val.isdigit():
+        num = int(text_val)
+        if num <= 0:
+            raise ValueError("scan number must be positive")
+        return num
+    # Fail closed on index=N without scan=N so 0-based spectrum index is never conflated with scan number.
+    matches = _SCAN_TOKEN_RE.findall(text_val)
+    if len(matches) != 1:
+        raise ValueError(f"native spectrum ID must contain exactly one positive scan=N token: {text_val!r}")
+    num = int(matches[0])
+    if num <= 0:
+        raise ValueError("scan number must be positive")
+    return num
+
+
+def _signed_label_to_is_decoy(raw: Any) -> bool:
+    """Convert signed target/decoy label (+1/1 -> False target, -1 -> True decoy)."""
+    if isinstance(raw, bool):
+        raise ValueError("boolean is not a signed target/decoy label")
+    token = str(raw).strip()
+    if token in {"1", "+1", "1.0", "+1.0"}:
+        return False
+    if token in {"-1", "-1.0"}:
+        return True
+    raise ValueError(f"unsupported signed target/decoy label: {raw!r}")
+
+
 def _convert(raw: Any, mapping: FieldMapping) -> Any:
     if raw is None or (isinstance(raw, str) and not raw.strip()):
         if mapping.required:
@@ -454,6 +494,10 @@ def _convert(raw: Any, mapping: FieldMapping) -> Any:
         value = next((part.strip() for part in str(value).split(";") if part.strip()), None)
     elif mapping.transform == "plus_marker_to_bool":
         value = str(value).strip() == "+"
+    elif mapping.transform == "signed_label_is_decoy":
+        return _signed_label_to_is_decoy(value)
+    elif mapping.transform == "extract_scan_number":
+        return _extract_positive_scan_number(value)
     if mapping.transform in {"semicolon_split", "singleton_list"}:
         return value
     if mapping.value_kind == "string":

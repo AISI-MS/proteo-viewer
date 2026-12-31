@@ -112,11 +112,13 @@ def before_request(url: str, body: dict | None, timeout: float, role: str) -> tu
     record["transport_source_sha256"] = hashlib.sha256(worker_path.read_bytes()).hexdigest()
     from .authorization_ledger import current_authority, route_identity
     from app.core.config import settings
+    from .model_settings import resolve_effective_model_settings
     from .task_runtime import current_task
     authority = current_authority()
     runtime = current_task()
     if runtime is not None:
-        if not settings.openai_api_key or not settings.openai_base_url or not settings.openai_model:
+        eff = resolve_effective_model_settings()
+        if not eff.configured:
             raise AgentImportError("MODEL_PROFILE_INVALID", "Configure the single OPENAI_BASE_URL, OPENAI_API_KEY and OPENAI_MODEL connection", status_code=503)
         request_id, remaining = runtime.reserve(role=role, route_sha256=route_identity(url, body.get("model")),
             request_bytes=len(encoded), output_limit=cap, request_sha256=hashlib.sha256(encoded).hexdigest())

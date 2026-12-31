@@ -154,7 +154,10 @@ def dataset_id_for_slug(slug: str | None) -> int | None:
         return None
     try:
         with _db_engine.begin() as conn:
-            value = conn.scalar(text("SELECT dataset_id FROM datasets WHERE slug = :slug LIMIT 1"), {"slug": slug})
+            value = conn.scalar(
+                text("SELECT dataset_id FROM datasets WHERE slug = :slug AND visibility = 'PUBLIC' LIMIT 1"),
+                {"slug": slug},
+            )
     except Exception:  # noqa: BLE001 - datasets may not exist in isolated unit tests
         return None
     return int(value) if value is not None else None

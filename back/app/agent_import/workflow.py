@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import hashlib
 import json
+import uuid
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -24,7 +25,13 @@ from app.agent_import.model_routing import model_route_identity
 from app.agent_import.mapping_preflight import preflight_mapping_plan
 from app.agent_import.source_sampling import summarize_source_root
 from app.agent_import.states import CaseStatus
-from app.agent_zp.service import AgentZpError, import_agent_zp_candidate, stage_agent_zp_candidate
+from app.agent_zp.service import (
+    AgentZpError,
+    import_agent_zp_candidate,
+    promote_agent_zp_preview,
+    stage_agent_zp_candidate,
+    stage_agent_zp_preview,
+)
 from app.core.db import SessionLocal
 from app.fingerprint import compute_dataset_metadata_fingerprint
 from app.schemas.agent_zp import AgentZpImportCreateIn, AgentZpImportOut
@@ -36,11 +43,11 @@ CandidateStager = Callable[[CaseRecord, BinaryExecutionResult, AgentCandidatePla
 
 
 def _assert_model_routes(case: CaseRecord) -> None:
-    from app.core.config import settings
+    from app.agent_import.model_settings import resolve_effective_model_settings
     if (case.strategy_payload or {}).get("provider") == "saved-import-recipe":
         return
     previous = (case.strategy_payload or {}).get("model_route_identity")
-    if previous is None and not settings.openai_api_key:
+    if previous is None and not resolve_effective_model_settings().api_key:
         return  # Preserve the existing manual compatibility boundary, never upgrade it to GPT evidence.
     if previous != model_route_identity():
         raise AgentImportError("MODEL_ROUTE_CHANGED", "Model-stage evidence belongs to another or unknown role configuration; new research evidence is required.", status_code=409)
@@ -62,7 +69,7 @@ class AgentImportWorkflow:
         self.binary_executor = binary_executor or execute_binary_plan
         self._atomic_candidate_importer = candidate_importer is None
         self.candidate_importer = candidate_importer or (lambda case, body: _import_candidate(case, body, service=self.service))
-        self.candidate_stager = candidate_stager or _stage_candidate
+        self.candidate_stager = candidate_stager or (lambda case, result, plan: _stage_candidate(case, result, plan, service=self.service))
         if engineering_runner is None:
             from .engineering_admission import configured_runner
             engineering_runner = configured_runner()
@@ -245,6 +252,11 @@ class AgentImportWorkflow:
             from app.agent_import.delivery import validate_candidate_application
             semantic_verification["application_verification"] = validate_candidate_application(case, result.zp_path)
         semantic_verification["viewer_staging"] = staging.get("verification")
+        if staging.get("preview_dataset_slug") is not None:
+            semantic_verification["viewer_preview"] = {
+                "dataset_id": staging.get("preview_dataset_id"),
+                "dataset_slug": staging.get("preview_dataset_slug"),
+            }
         if staging.get("capability_report") is not None:
             semantic_verification["dataset_capability_report"] = staging["capability_report"]
         result = replace(result, semantic_verification=semantic_verification)
@@ -384,20 +396,26 @@ class AgentImportWorkflow:
 
 
 def _import_candidate(case: CaseRecord, body: AgentZpImportCreateIn, *, service: CaseService | None = None) -> AgentZpImportOut:
+    from sqlalchemy import text
     from sqlalchemy.orm import Session
+    from app.agent_import.import_recipes import SaveRecipe, save_recipe_tx
     from app.core.config import settings
     service = service or get_case_service()
+
     def commit_reviewed(session, imported):
         handover = None
         if settings.agent_candidate_verification_enabled:
             from app.agent_import.delivery import write_handover
             handover = write_handover(case, imported, persist=False)
         try:
-            service.finalize_reviewed_import_transaction(session.connection(), case, imported, handover)
+            conn = session.connection()
+            service.finalize_reviewed_import_transaction(conn, case, imported, handover)
+            _save_recipe_atomically_if_applicable(conn, service, case)
         except AgentImportError as exc:
             raise AgentZpError(exc.code, exc.message, status_code=exc.status_code) from exc
+
     with Session(service.engine) as session:
-        return import_agent_zp_candidate(
+        return promote_agent_zp_preview(
             session,
             body,
             case_id=case.case_id,
@@ -407,33 +425,77 @@ def _import_candidate(case: CaseRecord, body: AgentZpImportCreateIn, *, service:
         )
 
 
+def _save_recipe_atomically_if_applicable(conn: Any, service: CaseService, case: CaseRecord) -> None:
+    """Save newly approved declarative adapter into agent_import_recipes in the same TX."""
+    from sqlalchemy import text
+    from app.agent_import.import_recipes import SaveRecipe, save_recipe_tx
+
+    if not case.candidate_payload:
+        return
+    plan = AgentCandidatePlan.model_validate(case.candidate_payload)
+    if plan.status != "READY" or plan.zp_conversion_plan is None or plan.zp_conversion_plan.declarative_plan is None:
+        return
+    already_bound = conn.execute(
+        text("SELECT 1 FROM agent_case_recipes WHERE case_id = :id"),
+        {"id": case.case_id},
+    ).first()
+    if already_bound is not None:
+        return
+    name = (plan.source_profile or case.source_profile or "").strip()
+    if not name or name.casefold() == "unknown format":
+        return
+    updated_case = service._locked_case(conn, case.case_id)
+    save_recipe_tx(conn, updated_case, SaveRecipe(name=name))
+
+
 def _stage_candidate(
     case: CaseRecord,
     result: BinaryExecutionResult,
     plan: AgentCandidatePlan,
+    *,
+    service: CaseService | None = None,
 ) -> dict[str, Any]:
+    from sqlalchemy import inspect
+    from sqlalchemy.orm import Session
+
+    preview_slug = f"agent-preview-{case.case_id[:8]}-r{case.context_revision}-{uuid.uuid4().hex[:6]}"
     body = AgentZpImportCreateIn(
         source_path=str(result.zp_path),
-        slug=f"agent-staging-{case.case_id}",
-        name=f"Agent staging {case.case_id[:8]}",
-        description="Transient Agent candidate verification",
+        slug=preview_slug,
+        name=Path(case.source_ref).name or plan.source_profile,
+        description=f"Preview of {plan.source_profile}",
         analysis_category=plan.physical_analysis_mode or plan.analysis_category,
         source_profile=plan.source_profile,
         binary_operation="register_existing_zp",
         format_version=result.format_version,
         replace_existing=False,
     )
-    with SessionLocal() as session:
-        staged = stage_agent_zp_candidate(
-            session,
-            body,
-            case_id=case.case_id,
-            expected_sha256=result.output_sha256,
-            source_fingerprint=case.dataset_fingerprint,
-        )
+    use_preview = service is not None and inspect(service.engine).has_table("datasets")
+    if use_preview:
+        assert service is not None
+        with Session(service.engine) as session:
+            staged = stage_agent_zp_preview(
+                session,
+                body,
+                case_id=case.case_id,
+                context_revision=case.context_revision,
+                expected_sha256=result.output_sha256,
+                source_fingerprint=case.dataset_fingerprint,
+            )
+    else:
+        with SessionLocal() as session:
+            staged = stage_agent_zp_candidate(
+                session,
+                body,
+                case_id=case.case_id,
+                expected_sha256=result.output_sha256,
+                source_fingerprint=case.dataset_fingerprint,
+            )
     return {
         "verification": staged.verification,
         "capability_report": staged.capability_report,
+        "preview_dataset_id": staged.preview_dataset_id,
+        "preview_dataset_slug": staged.preview_dataset_slug,
     }
 
 

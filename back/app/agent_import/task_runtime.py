@@ -38,19 +38,25 @@ def fail(code, message):
 def effective_policy():
     from app.core.config import settings
     from .model_context import MAX_REQUEST_BYTES, MAX_TOOL_SESSION_BYTES
+    from .model_settings import resolve_effective_model_settings
+    eff = resolve_effective_model_settings()
+    override_tokens = eff.max_output_tokens_override
     # No new global request count or experiment-minute limit. Existing names
     # remain compatible; reservation units have never meant billed tokens.
     roles = {
-        "research": (settings.openai_request_timeout_seconds, settings.agent_read_max_output_tokens),
-        "implementation": (settings.agent_implementation_request_timeout_seconds or settings.openai_request_timeout_seconds, settings.agent_implementation_max_output_tokens),
-        "review": (settings.agent_review_request_timeout_seconds, settings.agent_review_max_output_tokens),
+        "research": (settings.openai_request_timeout_seconds, override_tokens or settings.agent_read_max_output_tokens),
+        "implementation": (
+            settings.agent_implementation_request_timeout_seconds or settings.openai_request_timeout_seconds,
+            override_tokens or settings.agent_implementation_max_output_tokens,
+        ),
+        "review": (settings.agent_review_request_timeout_seconds, override_tokens or settings.agent_review_max_output_tokens),
         "maintenance": (settings.agent_maintenance_request_timeout_seconds, settings.agent_maintenance_max_output_tokens),
     }
     return {"schema_version": 1, "origin": "server_task_settings", "task_seconds": settings.agent_case_deadline_seconds,
         "reservation_units": settings.agent_case_token_budget, "reservation_unit_definition": "UTF-8 request bytes plus maximum output allowance; not billed tokens",
         "memory_bytes": settings.agent_case_process_memory_budget_bytes, "preview_bytes": MAX_TOOL_SESSION_BYTES,
         "request_bytes": MAX_REQUEST_BYTES,
-        "route_sha256": route_identity(settings.openai_base_url.rstrip("/")+"/chat/completions", settings.openai_model),
+        "route_sha256": route_identity(eff.base_url.rstrip("/")+"/chat/completions", eff.model),
         "roles": {role: {"timeout_seconds": limits[0], "output_limit": limits[1]} for role, limits in roles.items()}}
 
 

@@ -39,6 +39,31 @@ export const api = axios.create({
 
 const pinnedRevisions = new Map<string, string>();
 const datasetIdSlugs = new Map<string, string>();
+const previewGrants = new Map<string, { caseId: string; version: number }>();
+
+export function registerPreviewDatasetGrant(
+  slug: string,
+  datasetId: number | null | undefined,
+  caseId: string,
+  version: number,
+): void {
+  const grant = { caseId, version };
+  previewGrants.set(encodeURIComponent(slug), grant);
+  previewGrants.set(slug, grant);
+  if (typeof datasetId === "number") {
+    previewGrants.set(String(datasetId), grant);
+    datasetIdSlugs.set(String(datasetId), encodeURIComponent(slug));
+  }
+}
+
+export function clearPreviewDatasetGrant(slug: string, datasetId?: number | null): void {
+  previewGrants.delete(encodeURIComponent(slug));
+  previewGrants.delete(slug);
+  if (typeof datasetId === "number") {
+    previewGrants.delete(String(datasetId));
+  }
+}
+
 export function pinnedDatasetRevision(slug: string): string {
   return pinnedRevisions.get(encodeURIComponent(slug)) ?? "legacy";
 }
@@ -50,8 +75,15 @@ function datasetSlug(url?: string): string | undefined {
   return value ? datasetIdSlugs.get(value) ?? value : undefined;
 }
 api.interceptors.request.use((request) => {
+  const rawKey = request.url?.match(/^\/datasets\/([^/?]+)/)?.[1];
   const slug = datasetSlug(request.url);
-  if (slug && pinnedRevisions.has(slug)) request.headers["X-Viewer-Revision"] = pinnedRevisions.get(slug)!;
+  const preview = (rawKey ? previewGrants.get(rawKey) : undefined) ?? (slug ? previewGrants.get(slug) : undefined);
+  if (preview) {
+    request.headers["X-Agent-Preview-Case"] = preview.caseId;
+    request.headers["X-Agent-Preview-Version"] = String(preview.version);
+  } else if (slug && pinnedRevisions.has(slug)) {
+    request.headers["X-Viewer-Revision"] = pinnedRevisions.get(slug)!;
+  }
   return request;
 });
 

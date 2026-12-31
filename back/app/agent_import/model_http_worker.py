@@ -1,9 +1,40 @@
 """Stdlib-only timed HTTP worker; no dotenv/DB access and no secret/body logging."""
 import http.client
 import json
+import os
 import sys
 import time
 from urllib.parse import urlsplit
+from urllib.request import proxy_bypass
+
+
+def open_proxied_connection(target, *, timeout: float) -> tuple[http.client.HTTPConnection, str]:
+    """Open direct or HTTP-CONNECT-proxied connection honoring HTTP(S)_PROXY & NO_PROXY."""
+    host = target.hostname or ""
+    path = target.path or "/"
+    if target.query:
+        path += "?" + target.query
+
+    bypass = host in {"127.0.0.1", "localhost", "::1"} or proxy_bypass(host)
+    proxy_url = ""
+    if not bypass:
+        if target.scheme == "https":
+            proxy_url = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or ""
+        else:
+            proxy_url = os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy") or ""
+
+    if proxy_url:
+        p = urlsplit(proxy_url)
+        if p.scheme in {"http", "https"} and p.hostname:
+            if target.scheme == "https":
+                conn = http.client.HTTPSConnection(p.hostname, p.port or (443 if p.scheme == "https" else 80), timeout=timeout)
+                conn.set_tunnel(host, target.port or 443)
+                return conn, path
+            conn = http.client.HTTPConnection(p.hostname, p.port or 80, timeout=timeout)
+            return conn, target.geturl()
+
+    conn_cls = http.client.HTTPSConnection if target.scheme == "https" else http.client.HTTPConnection
+    return conn_cls(host, target.port, timeout=timeout), path
 
 
 def main() -> None:
@@ -21,17 +52,13 @@ def main() -> None:
         sys.stderr.write(json.dumps(timings) + "\n")
         sys.stderr.flush()
 
-    connection_type = http.client.HTTPSConnection if target.scheme == "https" else http.client.HTTPConnection
-    connection = connection_type(target.hostname, target.port, timeout=request["timeout"])
+    connection, path = open_proxied_connection(target, timeout=request["timeout"])
     try:
         # DNS/TCP/TLS combined connection time, NOT time spent by the model.
         progress("connecting")
         connection.connect()
         timings["connection_seconds"] = time.monotonic() - started
         progress("sending_request")
-        path = target.path or "/"
-        if target.query:
-            path += "?" + target.query
         connection.request(request["method"], path, body=data, headers={
             "Authorization": "Bearer " + request["api_key"], "Content-Type": "application/json", "Accept": "application/json",
         })

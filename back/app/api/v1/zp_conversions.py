@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
+from app.api.v1.universal_compat import require_visible_dataset_id
 from app.schemas.zp_conversions import (
     ZpAssetOut,
     ZpConversionCreatedOut,
@@ -62,6 +63,7 @@ def cancel_zp_conversion(job_id: str) -> ZpConversionJobOut:
 
 @router.get("/datasets/{dataset_id}/zp-status", response_model=ZpDatasetStatusOut)
 def get_dataset_zp_status(dataset_id: int, dataset_slug: str | None = None, session: Session = Depends(get_db)) -> ZpDatasetStatusOut:
+    require_visible_dataset_id(session, dataset_id)
     assets = list_dataset_assets(dataset_id, session=session if getattr(session, "info", {}).get("dataset_revision") else None)
     latest_job = latest_dataset_job(dataset_slug)
     active_assets = [asset for asset in assets if asset.status == "active"]
@@ -79,6 +81,7 @@ def list_dataset_binary_extensions(
     dataset_id: int,
     session: Session = Depends(get_db),
 ) -> ZpExtensionListOut:
+    require_visible_dataset_id(session, dataset_id)
     try:
         summaries = get_binary_extension_summaries(session, dataset_id)
     except ZpAssetReadError as exc:
@@ -109,6 +112,7 @@ def get_dataset_binary_extension(
     limit: int = Query(100, ge=1, le=1000),
     session: Session = Depends(get_db),
 ) -> ZpExtensionPayloadOut:
+    require_visible_dataset_id(session, dataset_id)
     try:
         extension = get_binary_extension_payload(session, dataset_id, extension_type)
     except ZpAssetReadError as exc:

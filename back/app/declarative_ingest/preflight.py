@@ -130,6 +130,8 @@ def build_declarative_ingest_capabilities() -> dict[str, Any]:
             "singleton_list",
             "first_semicolon_value",
             "plus_marker_to_bool",
+            "extract_scan_number",
+            "signed_label_is_decoy",
         ],
         "target_fields": {
             entity: sorted(fields, key=lambda item: item.encode("utf-8"))
@@ -186,10 +188,11 @@ def _target_contract(entity: str, field: str) -> dict[str, Any]:
             "allowed_transforms": ["semicolon_split", "singleton_list"],
         }
     if target in _INTEGER_TARGETS:
+        transforms = ["identity", "extract_scan_number"] if target == ("identification", "scan_number") else ["identity"]
         return {
             "output_shape": "scalar",
             "allowed_value_kinds": ["integer"],
-            "allowed_transforms": ["identity"],
+            "allowed_transforms": transforms,
         }
     if target in _FLOAT_TARGETS:
         transforms = ["identity", "minute_to_second"] if target == ("identification", "rt_seconds") else ["identity"]
@@ -202,7 +205,7 @@ def _target_contract(entity: str, field: str) -> dict[str, Any]:
         return {
             "output_shape": "scalar",
             "allowed_value_kinds": ["boolean"],
-            "allowed_transforms": ["identity", "plus_marker_to_bool"],
+            "allowed_transforms": ["identity", "plus_marker_to_bool", "signed_label_is_decoy"],
         }
     transforms = ["identity", "trim", "first_semicolon_value"]
     if target in {("protein", "accession"), ("modification", "name")}:
@@ -517,8 +520,14 @@ def _validate_unit_and_transform(mapping: FieldMapping) -> None:
             )
     if mapping.transform in {"semicolon_split", "first_semicolon_value"} and mapping.value_kind != "string":
         raise DeclarativePlanError(f"mapping {mapping.mapping_id} uses a string transform on a non-string value")
-    if mapping.transform == "plus_marker_to_bool" and mapping.value_kind != "boolean":
+    if mapping.transform in {"plus_marker_to_bool", "signed_label_is_decoy"} and mapping.value_kind != "boolean":
         raise DeclarativePlanError(f"mapping {mapping.mapping_id} must use boolean value_kind")
+    if mapping.transform == "extract_scan_number" and (
+        mapping.target_entity != "identification" or mapping.target_field != "scan_number" or mapping.value_kind != "integer"
+    ):
+        raise DeclarativePlanError(
+            f"mapping {mapping.mapping_id} extract_scan_number is allowed only for integer identification.scan_number"
+        )
 
 
 def _validate_target_shape(mapping: FieldMapping) -> None:
@@ -529,12 +538,12 @@ def _validate_target_shape(mapping: FieldMapping) -> None:
                 f"mapping {mapping.mapping_id} must use string + semicolon_split or singleton_list for a list target"
             )
         return
-    if target in _INTEGER_TARGETS and (
-        mapping.value_kind != "integer" or mapping.transform != "identity"
-    ):
-        raise DeclarativePlanError(
-            f"mapping {mapping.mapping_id} must use integer + identity for this target"
-        )
+    if target in _INTEGER_TARGETS:
+        allowed_int = {"identity", "extract_scan_number"} if target == ("identification", "scan_number") else {"identity"}
+        if mapping.value_kind != "integer" or mapping.transform not in allowed_int:
+            raise DeclarativePlanError(
+                f"mapping {mapping.mapping_id} must use integer + {', '.join(sorted(allowed_int))} for this target"
+            )
     if target in _FLOAT_TARGETS:
         allowed = {"identity", "minute_to_second"} if target == ("identification", "rt_seconds") else {"identity"}
         if mapping.value_kind != "float" or mapping.transform not in allowed:
@@ -542,7 +551,8 @@ def _validate_target_shape(mapping: FieldMapping) -> None:
                 f"mapping {mapping.mapping_id} must use a registered float transform for this target"
             )
     if target in _BOOLEAN_TARGETS and (
-        mapping.value_kind != "boolean" or mapping.transform not in {"identity", "plus_marker_to_bool"}
+        mapping.value_kind != "boolean"
+        or mapping.transform not in {"identity", "plus_marker_to_bool", "signed_label_is_decoy"}
     ):
         raise DeclarativePlanError(
             f"mapping {mapping.mapping_id} must use a registered boolean transform for this target"

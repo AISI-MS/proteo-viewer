@@ -506,7 +506,7 @@ class KimiResearchRuntime:
                     **({} if self.model.startswith("gpt-") else {"tools": [], "tool_choice": "none"}),
                     "reasoning_effort": "low",
                     "response_format": {"type": "json_object"},
-                    "max_completion_tokens": min(1536, self.max_output_tokens) if patch_base is not None else self.max_output_tokens,
+                    "max_completion_tokens": self.max_output_tokens,
                 },
                 phase="research_blueprint" if attempt == 0 else "research_blueprint_repair",
             )

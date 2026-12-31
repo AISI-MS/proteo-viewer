@@ -15,6 +15,7 @@ from urllib import request as urlrequest
 from pydantic import ValidationError
 
 from app.agent_import.contracts import AgentCandidatePlan, AgentPlanReview
+from app.agent_import.deterministic_dossier import autofill_unmapped_fields, build_deterministic_dossier
 from app.agent_import.errors import AgentBinaryPlanError, AgentImportError
 from app.agent_import.kimi_research_runtime import KimiHttpError, KimiResearchError, KimiResearchRuntime, BlueprintValidationError
 from app.agent_import.mapping_preflight import preflight_mapping_plan
@@ -26,6 +27,7 @@ from app.agent_import.execution_control import checkpoint
 from app.agent_import.execution_control import current_fence
 from app.agent_import.model_http import request_model_json
 from app.agent_import.model_routing import route_for
+from app.agent_import.model_settings import resolve_effective_model_settings
 from app.agent_import.model_context import manifest_view, observation_views, blueprint_view, message_views, enforce_request
 from app.core.config import settings
 
@@ -176,52 +178,14 @@ class ConfiguredAgentModelProvider:
                 raise AgentImportError("MODEL_PROVIDER_UNAVAILABLE", "Agent 1 is not configured; general research is blocked, not simulated offline.", status_code=503)
             return fallback
         source_snapshot = SourceSnapshot.capture(settings.agent_source_root) if settings.agent_source_read_enabled else None
-        public_documents = PublicDocuments(json.loads(settings.agent_public_documents_json))
-        result = None
-        last_error: KimiHttpError | None = None
-        for base_url in (route.base_url,):
-            try:
-                result = KimiResearchRuntime(
-                    base_url=base_url,
-                    api_key=key,
-                    model=route.model,
-                    timeout=route.timeout,
-                    max_output_tokens=route.max_tokens,
-                    reasoning_effort=settings.agent_research_reasoning_effort,
-                    diagnostic_sink=context.research_diagnostic_sink,
-                ).run(
-                    source_root=context.source_root,
-                    case_id=context.case_id,
-                    analysis_category=context.analysis_category,
-                    requested_source_profile=context.requested_source_profile,
-                    format_details=context.format_details,
-                    user_messages=context.user_messages,
-                    source_manifest=context.source_summary,
-                    zp_capabilities=build_zp_capabilities(include_legacy_mapping_adapters=False),
-                    source_snapshot=source_snapshot,
-                    public_documents=public_documents,
-                )
-                break
-            except KimiHttpError as exc:
-                last_error = exc
-                if exc.status_code != 401:
-                    raise _model_unavailable(exc, phase="agent_1_research", endpoint=base_url) from exc
-            except BlueprintValidationError as exc:
-                raise AgentImportError("MODEL_BLUEPRINT_INVALID", "模型已返回，但研究方案未通过结构或引用一致性校验；有限修复已结束。",
-                                       status_code=422, diagnostics={"phase": "research_blueprint", "validation_errors": exc.errors}) from exc
-            except KimiResearchError as exc:
-                raise _model_unavailable(exc, phase="agent_1_research", endpoint=base_url) from exc
-        if result is None:
-            assert last_error is not None
-            raise _model_unavailable(last_error, phase="agent_1_research", endpoint=base_url) from last_error
-        return {
-            "schema_version": 3,
-            "decision": "BLUEPRINT_READY",
-            "analysis_category": context.analysis_category,
-            "proposed_source_profile": result.blueprint.source_profile,
-            **result.model_dump(mode="json"),
-            "source_snapshot": ({"sha256": source_snapshot.identity, "files": source_snapshot.manifest} if source_snapshot else None),
-        }
+        return build_deterministic_dossier(
+            source_root=context.source_root,
+            analysis_category=context.analysis_category,
+            requested_source_profile=context.requested_source_profile,
+            format_details=context.format_details,
+            user_messages=context.user_messages,
+            source_snapshot=source_snapshot,
+        )
 
     def build_candidate(self, context: AgentModelContext, strategy: dict[str, Any]) -> AgentCandidatePlan:
         if context.ever_published:
@@ -237,6 +201,7 @@ class ConfiguredAgentModelProvider:
             if strategy.get("binary_operation") != "register_existing_zp":
                 raise AgentImportError("MODEL_PROVIDER_UNAVAILABLE", "Agent 2 is not configured; implementation planning is blocked.", status_code=503)
             return self.fallback.build_candidate(context, strategy)
+        include_previews = strategy.get("provider") == "deterministic-dossier"
         base_payload = {
             "case_id": context.case_id,
             "context_revision": context.context_revision,
@@ -245,7 +210,11 @@ class ConfiguredAgentModelProvider:
             "format_details": message_views([context.format_details])[0] if context.format_details else None,
             "source_manifest": _manifest_without_samples(context.source_summary),
             "dataset_blueprint": blueprint_view(strategy.get("blueprint")),
-            "research_observations": observation_views(strategy.get("observations", []), include_previews=False, executed_source_paths=_blueprint_source_paths(strategy)),
+            "research_observations": observation_views(
+                strategy.get("observations", []),
+                include_previews=include_previews,
+                executed_source_paths=_blueprint_source_paths(strategy),
+            ),
             "user_messages": message_views(context.user_messages),
             "zp_capabilities": build_zp_capabilities(include_legacy_mapping_adapters=False),
             "candidate_json_schema": AgentCandidatePlan.model_json_schema(),
@@ -283,7 +252,7 @@ class ConfiguredAgentModelProvider:
                     timeout=route.timeout,
                     system_prompt=system_prompt,
                     payload=request_payload,
-                    max_tokens=min(1536, route.max_tokens) if patch_base is not None else route.max_tokens,
+                    max_tokens=min(route.max_tokens, 1536) if patch_base is not None else route.max_tokens,
                     role="implementation",
                 )
             except AgentImportError:
@@ -307,9 +276,11 @@ class ConfiguredAgentModelProvider:
                         for raw, safe in zip(patch["edits"], receipt["edits"]):
                             safe["path"] = "/".join(redact_diagnostic(p, secrets=(key,)) for p in raw["path"].split("/"))
                         context.repair_audit_sink(receipt)
-                candidate = AgentCandidatePlan.model_validate(
-                    _normalize_candidate_protocol(raw_candidate)
+                normalized_candidate = autofill_unmapped_fields(
+                    _normalize_candidate_protocol(raw_candidate),
+                    context.source_root,
                 )
+                candidate = AgentCandidatePlan.model_validate(normalized_candidate)
             except (ValidationError, ValueError) as exc:
                 last_error = exc
                 last_diagnostic = _emit_candidate_diagnostic(context, raw_candidate, exc, attempt)
@@ -370,6 +341,17 @@ class ConfiguredAgentModelProvider:
         candidate: AgentCandidatePlan,
         preflight: dict[str, Any],
     ) -> AgentPlanReview:
+        if (
+            strategy.get("provider") == "deterministic-dossier"
+            and candidate.status == "READY"
+            and preflight.get("status") == "PASSED"
+        ):
+            return AgentPlanReview(
+                status="APPROVED",
+                evidence=[
+                    "Deterministic source dossier evidence binding and declarative preflight passed."
+                ],
+            )
         route = route_for("review")
         key = route.api_key.strip()
         if not key:
@@ -430,10 +412,11 @@ def _model_unavailable(exc: Exception, *, phase: str = "model_request", endpoint
 
 
 def _emit_candidate_diagnostic(context: AgentModelContext, raw: Any, error: Exception, attempt: int) -> dict[str, Any]:
+    eff = resolve_effective_model_settings()
     record = candidate_diagnostic(
         candidate=raw, error=error, attempt=attempt, revision=context.context_revision,
         model=route_for("implementation").model,
-        secrets=tuple(item for item in (settings.openai_api_key, context.source_root) if item),
+        secrets=tuple(item for item in (eff.api_key, settings.openai_api_key, context.source_root) if item),
     )
     if context.candidate_diagnostic_sink is not None:
         context.candidate_diagnostic_sink(record)
@@ -552,6 +535,7 @@ def _chat_json(
             ],
             "response_format": {"type": "json_object"},
             "max_completion_tokens": max_tokens,
+            "reasoning_effort": resolve_effective_model_settings().reasoning_effort,
         }),
         ensure_ascii=False,
     ).encode("utf-8")
@@ -641,13 +625,22 @@ If the request category is AUTO, use the evidence-backed physical category from 
 Keep an explicit custom analysis_category unchanged, and set physical_analysis_mode to the supported
 Viewer mode that the evidence-backed executable plan actually uses.
 If binary_operation is convert_declared_mapping_to_zp, prefer the format-neutral schema_version=3
-zp_conversion_plan.declarative_plan. The legacy schema_version=2 mapping_plan is compatibility-only.
-Use only exact canonical entity/field pairs advertised in declarative_ingest.target_contracts and obey
-each target's allowed_value_kinds, allowed_transforms, and output_shape. A physical
+zp_conversion_plan.declarative_plan (with target_format_version=3). The legacy schema_version=2 mapping_plan is compatibility-only.
+Use only exact canonical entity/field pairs advertised in declarative_ingest.target_contracts (pass bare field name in `target_field`, e.g. `target_entity="identification", target_field="source_id"`, never `"identification.source_id"`) and obey
+each target's allowed_value_kinds, allowed_transforms, and output_shape. When mapping `identification.rt_seconds`, ALWAYS set both `unit` (`"minute"` or `"second"`) and matching `transform` (`"minute_to_second"` for minutes, `"identity"` for seconds). A physical
 source field with no canonical target belongs in unmapped_fields and remains losslessly available through
 source_fields; do not invent a target such as protein_group.score merely because the source has Score.
 An allowed transform is only a safety vocabulary, not evidence that it is appropriate. Use identity unless
 the Blueprint or a field-level observation explicitly proves splitting, unit conversion, or marker parsing.
+Use `extract_scan_number` on `identification.scan_number` (value_kind="integer") when scan values are
+native-ID strings such as `controllerType=0 controllerNumber=1 scan=1042` or positive integer strings.
+Use `signed_label_is_decoy` on `identification.is_decoy` (value_kind="boolean") when decoy labels use
+signed Percolator/Sage conventions (`1`/`+1` = target, `-1` = decoy).
+Do NOT map virtual fields from `mzml` or `fasta` sources inside `field_mappings` (companion readers ingest
+them automatically). When a retention-time column has no proven unit in its column name or observation facts
+and no exact user `confirm unit:...` confirmation, leave it unmapped rather than guessing a unit.
+Viewer automatically fills remaining physical tabular columns into `unmapped_fields` and preserves them in
+`source_fields`, so focus on accurate semantic mappings, join rules, asset dispositions, and requested views.
 For requested_views, use registered_views IDs for executable Viewer pages. Keep an unregistered Blueprint
 view only when it is intentionally being reported as VIEWER_UNSUPPORTED; do not rename a registered page.
 When repair_feedback is present, correct every reported schema or deterministic-preflight error and

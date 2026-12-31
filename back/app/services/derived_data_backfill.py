@@ -76,6 +76,7 @@ def resolve_dataset(
                 SELECT dataset_id, slug, analysis_mode, capabilities
                 FROM datasets
                 WHERE dataset_id = :dataset_id
+                  AND visibility = 'PUBLIC'
                 """
             ),
             {"dataset_id": dataset_id},
@@ -90,6 +91,7 @@ def resolve_dataset(
                 SELECT dataset_id, slug, analysis_mode, capabilities
                 FROM datasets
                 WHERE slug = :slug
+                  AND visibility = 'PUBLIC'
                 """
             ),
             {"slug": slug},

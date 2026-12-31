@@ -53,6 +53,35 @@ export interface BuRtMzHeatmapOut {
   run_id: number | null;
 }
 
+export interface BuSummaryChartBin {
+  start: number;
+  end: number;
+  count: number;
+}
+
+export interface BuSummaryChartBarItem {
+  label: string;
+  count: number;
+}
+
+export interface BuSummaryChartItem {
+  id: string;
+  title: string;
+  subtitle?: string;
+  kind: "histogram" | "bar";
+  x_label?: string;
+  y_label?: string;
+  bins?: BuSummaryChartBin[];
+  items?: BuSummaryChartBarItem[];
+}
+
+export interface BuSummaryChartsOut {
+  dataset_id: number;
+  slug: string;
+  total_matches: number;
+  charts: BuSummaryChartItem[];
+}
+
 export interface BuProteinListItemOut {
   id: number;
   accession: string;

@@ -19,11 +19,17 @@ import type {
   BuProductXicOut,
   BuRtMzHeatmapOut,
   BuSpectrumV1,
+  BuSummaryChartsOut,
   BuXicOut,
 } from "@/features/bu/types";
 
 export async function fetchBuOverview(slug: string): Promise<BuOverviewOut> {
   const { data } = await api.get<BuOverviewOut>(`/datasets/${slug}/overview`);
+  return data;
+}
+
+export async function fetchBuSummaryCharts(slug: string): Promise<BuSummaryChartsOut> {
+  const { data } = await api.get<BuSummaryChartsOut>(`/datasets/${slug}/summary-charts`);
   return data;
 }
 

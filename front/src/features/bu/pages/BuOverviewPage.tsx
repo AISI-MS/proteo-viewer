@@ -3,6 +3,7 @@ import { useOutletContext } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { RotateCcw } from "lucide-react";
 
+import { AdaptiveChartCard } from "@/components/charts/AdaptiveChartCard";
 import { DataEmptyState, DataLoadError } from "@/components/common/data-state";
 import { ChartRenderBoundary } from "@/components/common/chart-render-boundary";
 import { PageLoading } from "@/components/common/page-loading";
@@ -13,6 +14,7 @@ import {
   fetchBuRtMzHeatmap,
   fetchBuRunChromatogram,
   fetchBuRunDiaWindows,
+  fetchBuSummaryCharts,
 } from "@/features/bu/api/buClient";
 import { BuSummaryCards } from "@/features/bu/components/BuSummaryCards";
 import { BuQcStats } from "@/features/bu/components/overview/BuQcStats";
@@ -51,6 +53,11 @@ export function BuOverviewPage() {
   const { data, isLoading, error } = useQuery({
     queryKey: ["bu", dataset.slug, dataset.revision_id ?? "legacy", "overview"],
     queryFn: () => fetchBuOverview(dataset.slug),
+  });
+  const summaryCharts = useQuery({
+    queryKey: ["bu", dataset.slug, dataset.revision_id ?? "legacy", "summary-charts"],
+    queryFn: () => fetchBuSummaryCharts(dataset.slug),
+    enabled: !!data,
   });
   const defaultRun = data?.runs.find((run) => run.raw_format === "mzml") ?? data?.runs[0];
   const selectedRun = data?.runs.find((run) => run.run_id === selectedRunId) ?? defaultRun;
@@ -144,6 +151,18 @@ export function BuOverviewPage() {
       <BuSummaryCards overview={data} />
       <BuQcStats overview={data} />
 
+      {summaryCharts.data && summaryCharts.data.charts.length > 0 && (
+        <div
+          className="grid grid-cols-1 gap-4 lg:grid-cols-2"
+          data-testid="bu-summary-charts-grid"
+        >
+          {summaryCharts.data.charts.map((chart) => (
+            <AdaptiveChartCard key={chart.id} chart={chart} />
+          ))}
+        </div>
+      )}
+
+      {chromatogramAvailable && (
       <Card>
         <CardHeader className="flex flex-col gap-3 pb-2 sm:flex-row sm:items-start sm:justify-between">
           <div>
@@ -169,12 +188,7 @@ export function BuOverviewPage() {
           </div>
         </CardHeader>
         <CardContent>
-          {!chromatogramAvailable ? (
-            <PlotStatus
-              kind="unsupported"
-              title={chromatogramCapability?.message ?? "Chromatogram data is unavailable."}
-            />
-          ) : chromatogram.isLoading ? (
+          {chromatogram.isLoading ? (
             <PlotStatus kind="loading" title={`Loading ${chromType.toUpperCase()} chromatogram...`} />
           ) : chromatogram.error ? (
             <ChromatogramErrorState
@@ -202,6 +216,7 @@ export function BuOverviewPage() {
           ) : null}
         </CardContent>
       </Card>
+      )}
 
       {showRtMzCard && (
         <Card data-testid="rt-mz-card">

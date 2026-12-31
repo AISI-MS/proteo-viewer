@@ -399,6 +399,7 @@ def _ensure_universal_tables() -> None:
                     source_software TEXT NULL,
                     source_root TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'IMPORTED',
+                    visibility TEXT NOT NULL DEFAULT 'PUBLIC',
                     description TEXT NULL,
                     capabilities TEXT NOT NULL DEFAULT '{}',
                     extra_metadata TEXT NOT NULL DEFAULT '{}',

@@ -84,6 +84,8 @@ class AgentZpStagingResult:
     transient_dataset_id: int
     verification: dict[str, Any]
     capability_report: dict[str, Any] | None
+    preview_dataset_id: int | None = None
+    preview_dataset_slug: str | None = None
 
 
 def import_agent_zp_candidate(
@@ -226,6 +228,230 @@ def stage_agent_zp_candidate(
     return result
 
 
+def stage_agent_zp_preview(
+    session: Session,
+    body: AgentZpImportCreateIn,
+    *,
+    case_id: str,
+    context_revision: int,
+    expected_sha256: str,
+    source_fingerprint: str,
+    expires_hours: int = 24,
+) -> AgentZpStagingResult:
+    """Commit a private PREVIEW dataset in PostgreSQL for live interactive review."""
+    from app.agent_import.preview_store import discard_case_previews_tx, record_active_preview_tx
+
+    _require_enabled()
+    try:
+        _reject_duplicate_fingerprint(session, source_fingerprint)
+        prepared = _validate_existing_zp(resolve_source_path(body.source_path), case_id=f"{case_id}-preview")
+        if prepared.output_sha256.casefold() != expected_sha256.casefold():
+            raise AgentZpError("AGENT_ZP_CANDIDATE_CHANGED", status_code=409)
+        semantic = _semantic_dataset_or_none(prepared.path)
+        runs = _read_zp_runs(prepared.path, semantic=semantic)
+        discard_case_previews_tx(session.connection(), case_id)
+        dataset_id, run_ids, capability_report = _insert_dataset_and_runs(
+            session,
+            body,
+            prepared,
+            runs,
+            case_id=case_id,
+            source_fingerprint=None,
+            semantic=semantic,
+            visibility="PREVIEW",
+        )
+        verification = _verify_dataset(
+            session,
+            dataset_id=dataset_id,
+            run_ids=run_ids,
+            validation_mode=prepared.validation_mode,
+            semantic=semantic,
+        )
+        session.execute(
+            text("UPDATE datasets SET status = 'READY' WHERE dataset_id = :dataset_id"),
+            {"dataset_id": dataset_id},
+        )
+        session.execute(
+            text("UPDATE runs SET status = 'READY' WHERE dataset_id = :dataset_id"),
+            {"dataset_id": dataset_id},
+        )
+        record_active_preview_tx(
+            session.connection(),
+            case_id=case_id,
+            context_revision=context_revision,
+            dataset_id=dataset_id,
+            dataset_slug=body.slug,
+            candidate_sha256=prepared.output_sha256,
+            source_fingerprint=source_fingerprint,
+            expires_hours=expires_hours,
+        )
+        session.commit()
+        return AgentZpStagingResult(
+            transient_dataset_id=dataset_id,
+            verification=verification.model_dump(mode="json"),
+            capability_report=capability_report,
+            preview_dataset_id=dataset_id,
+            preview_dataset_slug=body.slug,
+        )
+    except AgentZpError:
+        session.rollback()
+        raise
+    except BinaryLayerUnavailableError as exc:
+        session.rollback()
+        raise AgentZpError("AGENT_ZP_BINARY_LAYER_UNAVAILABLE", status_code=503) from exc
+    except IntegrityError as exc:
+        session.rollback()
+        raise AgentZpError("AGENT_ZP_DATASET_SLUG_EXISTS", status_code=409) from exc
+    except Exception as exc:  # noqa: BLE001
+        session.rollback()
+        raise AgentZpError("AGENT_ZP_INTERNAL_ERROR", status_code=500) from exc
+
+
+def promote_agent_zp_preview(
+    session: Session,
+    body: AgentZpImportCreateIn,
+    *,
+    case_id: str,
+    expected_sha256: str | None = None,
+    source_fingerprint: str | None = None,
+    before_commit: Callable[[Session, AgentZpImportOut], None] | None = None,
+) -> AgentZpImportOut:
+    """Promote an active PREVIEW dataset to PUBLIC atomically, or fall back to full import."""
+    from app.agent_import.preview_store import get_active_preview_tx
+
+    _require_enabled()
+    preview = get_active_preview_tx(session.connection(), case_id)
+    if (
+        preview is None
+        or expected_sha256 is None
+        or str(preview["candidate_sha256"]).casefold() != expected_sha256.casefold()
+    ):
+        return import_agent_zp_candidate(
+            session,
+            body,
+            case_id=case_id,
+            expected_sha256=expected_sha256,
+            source_fingerprint=source_fingerprint,
+            before_commit=before_commit,
+        )
+    dataset_id = int(preview["dataset_id"])
+    try:
+        preview_row = session.execute(
+            text(
+                """
+                SELECT dataset_id, extra_metadata
+                FROM datasets
+                WHERE dataset_id = :dataset_id AND visibility = 'PREVIEW'
+                """
+            ),
+            {"dataset_id": dataset_id},
+        ).mappings().one_or_none()
+        if preview_row is None:
+            return import_agent_zp_candidate(
+                session,
+                body,
+                case_id=case_id,
+                expected_sha256=expected_sha256,
+                source_fingerprint=source_fingerprint,
+                before_commit=before_commit,
+            )
+        _reject_duplicate_fingerprint(session, source_fingerprint)
+        prepared = prepare_agent_zp_artifact(
+            source_path=body.source_path,
+            binary_operation=body.binary_operation,
+            case_id=case_id,
+            format_version=body.format_version,
+        )
+        if prepared.output_sha256.casefold() != expected_sha256.casefold():
+            raise AgentZpError("AGENT_ZP_CANDIDATE_CHANGED", status_code=409)
+        semantic = _semantic_dataset_or_none(prepared.path)
+        run_ids = [
+            int(item)
+            for item in session.scalars(
+                text("SELECT run_id FROM runs WHERE dataset_id = :dataset_id ORDER BY run_id"),
+                {"dataset_id": dataset_id},
+            ).all()
+        ]
+        verification = _verify_dataset(
+            session,
+            dataset_id=dataset_id,
+            run_ids=run_ids,
+            validation_mode=prepared.validation_mode,
+            semantic=semantic,
+        )
+        updated = session.execute(
+            text(
+                """
+                UPDATE datasets
+                SET visibility = 'PUBLIC',
+                    slug = :slug,
+                    dataset_name = :name,
+                    description = :description,
+                    source_dataset_fingerprint = :source_fingerprint,
+                    status = 'READY'
+                WHERE dataset_id = :dataset_id
+                  AND visibility = 'PREVIEW'
+                """
+            ),
+            {
+                "dataset_id": dataset_id,
+                "slug": body.slug,
+                "name": body.name,
+                "description": body.description
+                or ("Agent-ZP Bottom-Up dataset" if semantic is not None else "Agent-ZP spectra dataset"),
+                "source_fingerprint": source_fingerprint.casefold() if source_fingerprint else None,
+            },
+        )
+        if updated.rowcount != 1:
+            raise AgentZpError("AGENT_ZP_CANDIDATE_CHANGED", status_code=409)
+        session.execute(
+            text(
+                """
+                UPDATE agent_case_previews
+                SET lifecycle_state = 'PROMOTED'
+                WHERE preview_id = :preview_id
+                """
+            ),
+            {"preview_id": preview["preview_id"]},
+        )
+        extra = _object(preview_row.get("extra_metadata"))
+        capability_report = extra.get("dataset_capability_report")
+        output = AgentZpImportOut(
+            case_id=case_id,
+            status="success",
+            binary_operation=body.binary_operation,
+            analysis_category=body.analysis_category,
+            source_profile=body.source_profile,
+            dataset_id=dataset_id,
+            dataset_slug=body.slug,
+            run_ids=run_ids,
+            zp_format_version=prepared.format_version,
+            zp_output_sha256=prepared.output_sha256,
+            validation_mode=prepared.validation_mode,
+            verification=verification,
+            capability_report=capability_report,
+        )
+        if before_commit is not None:
+            before_commit(session, output)
+        session.commit()
+    except AgentZpError:
+        session.rollback()
+        raise
+    except ZpConversionError as exc:
+        session.rollback()
+        raise AgentZpError(exc.code, exc.message, status_code=exc.status_code) from exc
+    except BinaryLayerUnavailableError as exc:
+        session.rollback()
+        raise AgentZpError("AGENT_ZP_BINARY_LAYER_UNAVAILABLE", status_code=503) from exc
+    except IntegrityError as exc:
+        session.rollback()
+        raise AgentZpError("AGENT_ZP_DATASET_SLUG_EXISTS", status_code=409) from exc
+    except Exception as exc:  # noqa: BLE001
+        session.rollback()
+        raise AgentZpError("AGENT_ZP_INTERNAL_ERROR", status_code=500) from exc
+    return output
+
+
 def prepare_agent_zp_artifact(
     *,
     source_path: str | Path,
@@ -356,9 +582,10 @@ def _insert_dataset_and_runs(
     source_fingerprint: str | None,
     semantic: SemanticDataset | None = None,
     logical_dataset_id: int | None = None,
+    visibility: str = "PUBLIC",
 ) -> tuple[int, list[int], dict[str, Any] | None]:
     if body.replace_existing:
-        session.execute(text("DELETE FROM datasets WHERE slug = :slug"), {"slug": body.slug})
+        session.execute(text("DELETE FROM datasets WHERE slug = :slug AND visibility = :visibility"), {"slug": body.slug, "visibility": visibility})
 
     dataset_json = _dataset_json_fields(session)
     capabilities = _zp_capabilities(prepared.path, semantic)
@@ -383,13 +610,13 @@ def _insert_dataset_and_runs(
             INSERT INTO datasets (
                 {"dataset_id," if logical_dataset_id is not None else ""}
                 dataset_name, slug, analysis_mode, source_software,
-                source_root, status, description, capabilities, extra_metadata,
+                source_root, status, visibility, description, capabilities, extra_metadata,
                 source_dataset_fingerprint, source_import_kind
             )
             VALUES (
                 {":logical_dataset_id," if logical_dataset_id is not None else ""}
                 :name, :slug, :analysis_mode, 'Agent-ZP',
-                :source_root, 'IMPORTED', :description,
+                :source_root, 'IMPORTED', :visibility, :description,
                 {dataset_json["capabilities"]}, {dataset_json["extra_metadata"]},
                 :source_fingerprint, 'AGENT_ZP'
             )
@@ -402,6 +629,7 @@ def _insert_dataset_and_runs(
             "slug": body.slug,
             "analysis_mode": _analysis_mode(body.analysis_category),
             "source_root": str(prepared.path.parent),
+            "visibility": visibility,
             "description": body.description or ("Agent-ZP Bottom-Up dataset" if semantic is not None else "Agent-ZP spectra dataset"),
             "source_fingerprint": source_fingerprint,
             "capabilities": _json(capabilities),
@@ -581,6 +809,7 @@ def _reject_duplicate_fingerprint(session: Session, source_fingerprint: str | No
             SELECT 1 FROM datasets
             WHERE source_dataset_fingerprint = :fingerprint
               AND source_import_kind = 'AGENT_ZP'
+              AND visibility = 'PUBLIC'
             LIMIT 1
             """
         ),
@@ -610,6 +839,7 @@ def _existing_import_result(
             WHERE d.source_dataset_fingerprint = :fingerprint
               AND d.source_import_kind = 'AGENT_ZP'
               AND d.status = 'READY'
+              AND d.visibility = 'PUBLIC'
             """
         ),
         {"fingerprint": source_fingerprint.casefold()},
@@ -791,6 +1021,7 @@ def _verify_semantic_business_contract(
         "bu.proteins",
         "bu.protein_coverage",
         "chromatogram",
+        "fragment_annotation",
         "quantification",
     }
     if unhandled_views:
@@ -984,6 +1215,13 @@ def _zp_capabilities(path: Path, semantic: SemanticDataset | None) -> dict[str, 
         list_routes.append("peptides")
     if semantic.identifications:
         list_routes.append("matches")
+    from app.dataset_capabilities.semantic_compiler import _fragment_annotation_fact, _spectrum_facts
+
+    has_fragment_annotations = False
+    if spectra and semantic.identifications:
+        spec_fact, _ = _spectrum_facts(semantic)
+        frag_fact = _fragment_annotation_fact(semantic, spec_fact)
+        has_fragment_annotations = frag_fact.state.value in {"DIRECT", "DERIVED"}
     return {
         "spectra_source": "zp" if spectra else "none",
         "analysis_shape": "bottom_up_agent",
@@ -996,7 +1234,7 @@ def _zp_capabilities(path: Path, semantic: SemanticDataset | None) -> dict[str, 
         "has_protein_sequences": bool(has_protein_sequences),
         "has_quantification": any(item.value is not None for item in semantic.quantification),
         "has_modifications": bool(semantic.modifications),
-        "has_fragment_annotations": False,
+        "has_fragment_annotations": has_fragment_annotations,
         "entity_types": ["PEPTIDE"] if semantic.peptides else [],
         "list_routes": list_routes,
         "binary_layer": {

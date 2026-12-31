@@ -44,6 +44,11 @@ def cutoff_kinds() -> tuple[str, ...]:
 
 
 def require_dataset(session: Session, slug: str) -> dict[str, Any]:
+    allowed_id = -1
+    if session.info.get("allowed_preview_dataset_slug") == slug:
+        raw_allowed = session.info.get("allowed_preview_dataset_id")
+        if isinstance(raw_allowed, int):
+            allowed_id = raw_allowed
     row = session.execute(
         text(
             """
@@ -61,13 +66,33 @@ def require_dataset(session: Session, slug: str) -> dict[str, Any]:
                 created_at
             FROM datasets
             WHERE slug = :slug
+              AND (visibility = 'PUBLIC' OR dataset_id = :allowed_preview_id)
             """
         ),
-        {"slug": slug},
+        {"slug": slug, "allowed_preview_id": allowed_id},
     ).mappings().one_or_none()
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"dataset not found: {slug}")
     return dict(row)
+
+
+def require_visible_dataset_id(session: Session, dataset_id: int) -> None:
+    """Enforce PUBLIC visibility (or request-authorized PREVIEW) for numeric dataset_id routes."""
+    raw_allowed = session.info.get("allowed_preview_dataset_id")
+    allowed_id = raw_allowed if isinstance(raw_allowed, int) else -1
+    row = session.execute(
+        text(
+            """
+            SELECT 1
+            FROM datasets
+            WHERE dataset_id = :dataset_id
+              AND (visibility = 'PUBLIC' OR dataset_id = :allowed_preview_id)
+            """
+        ),
+        {"dataset_id": dataset_id, "allowed_preview_id": allowed_id},
+    ).first()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"dataset not found: {dataset_id}")
 
 
 def require_cutoff(cutoff: str) -> str:

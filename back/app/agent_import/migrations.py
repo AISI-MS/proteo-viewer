@@ -141,9 +141,10 @@ def ensure_agent_import_schema(db_engine: Engine | None = None) -> None:
         from app.agent_import.revisions import DDL as revision_ddl
         for statement in revision_ddl:
             connection.execute(text(statement))
-        from app.agent_import.import_recipes import DDL as recipe_ddl
+        from app.agent_import.import_recipes import DDL as recipe_ddl, ensure_recipe_signature_column
         for statement in recipe_ddl:
             connection.execute(text(statement))
+        ensure_recipe_signature_column(connection)
         from app.agent_import.import_categories import ensure_categories
         ensure_categories(connection)
         from app.agent_import.asset_retention import DDL as retention_ddl
@@ -161,9 +162,10 @@ def ensure_agent_import_schema(db_engine: Engine | None = None) -> None:
         from app.agent_import.task_runtime import DDL as task_ddl
         for statement in task_ddl:
             connection.execute(text(statement))
-        from app.agent_import.asset_retention import DDL as retention_ddl
-        for statement in retention_ddl:
+        from app.agent_import.preview_store import DDL as preview_ddl, ensure_dataset_visibility_schema
+        for statement in preview_ddl:
             connection.execute(text(statement))
+        ensure_dataset_visibility_schema(connection)
 
 
 def _widen_analysis_category_column(connection: Connection) -> None:

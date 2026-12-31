@@ -729,3 +729,152 @@ def test_existing_health_and_api_routes_remain_intact_across_restarts(
         asyncio.run(_run())
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+def test_mcp_opt_in_agent_import_tools_submit_and_poll(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sqlalchemy import create_engine
+
+    from app import mcp_agent_import
+    from app.agent_import import model_settings
+    from app.agent_import.case_service import CaseService
+    from app.agent_import.migrations import ensure_agent_import_schema
+
+    db_path = tmp_path / "mcp_agent_cases.db"
+    engine = create_engine(f"sqlite:///{db_path}")
+    ensure_agent_import_schema(engine)
+    service = CaseService(engine=engine)
+
+    src_dir = tmp_path / "custom_results"
+    src_dir.mkdir()
+    (src_dir / "custom_psms.tsv").write_text("scan\tpep\n1\tPEPTIDE\n", encoding="utf-8")
+
+    monkeypatch.setenv("VIEWER_PUBLIC_BASE_URL", "http://127.0.0.1:18983")
+    monkeypatch.setattr(settings, "data_root", tmp_path)
+    monkeypatch.setattr(settings, "mcp_agent_import_enabled", True)
+    monkeypatch.setattr(settings, "agent_import_enabled", True)
+    monkeypatch.setattr(settings, "import_path_must_be_under_data_root", False)
+    monkeypatch.setattr(settings, "openai_api_key", None)
+    monkeypatch.setattr(settings, "openai_base_url", "")
+    monkeypatch.setattr(settings, "openai_model", "")
+    monkeypatch.setattr(mcp_agent_import, "get_case_service", lambda: service)
+
+    async def _run() -> None:
+        async with _mcp_session() as session:
+            listed = await session.list_tools()
+            names = {tool.name for tool in listed.tools}
+            assert names == {
+                "viewer_status",
+                "list_datasets",
+                "import_dataset",
+                "get_dataset_link",
+                "submit_visualization_request",
+                "get_visualization_request",
+            }
+
+            # Unconfigured model -> fail-closed with settings_url
+            unconf = await session.call_tool("submit_visualization_request", {"source_path": str(src_dir)})
+            assert _parse_tool_error(unconf)["error_code"] == "MODEL_NOT_CONFIGURED"
+
+            # Save model settings via UI API logic (0o600, masked key, hot-takes effect without restart)
+            saved_cfg = model_settings.save_model_settings(
+                base_url="https://open.bohrium.com/openapi/model-gateway/v1",
+                model="deepseek-v4.1-flash-1214",
+                api_key="cpk_test_secret_12345678",
+            )
+            assert saved_cfg["configured"] is True
+            assert saved_cfg["api_key_masked"] == "cpk...5678"
+            assert "cpk_test_secret_12345678" not in json.dumps(saved_cfg)
+
+            status_res = await session.call_tool("viewer_status", {})
+            st_payload = _parse_tool_payload(status_res)
+            assert st_payload["agent_import_mcp_enabled"] is True
+            assert st_payload["model_configured"] is True
+            assert isinstance(st_payload["integrated_formats"], list)
+            assert len(st_payload["available_view_catalog"]) >= 4
+
+            bad_path = await session.call_tool(
+                "submit_visualization_request",
+                {"source_path": "relative/path"},
+            )
+            assert _parse_tool_error(bad_path)["error_code"] == "RELATIVE_PATH_NOT_ALLOWED"
+
+            submitted = await session.call_tool(
+                "submit_visualization_request",
+                {
+                    "source_path": str(src_dir),
+                    "goal": "Visualize custom bottom-up PSM table",
+                    "data_type": "Bottom-Up",
+                    "format_name": "Custom-TSV",
+                },
+            )
+            assert submitted.isError is False
+            sub_payload = _parse_tool_payload(submitted)
+            req_id = sub_payload["request_id"]
+            assert sub_payload["status"] == "CREATED"
+            assert sub_payload["mode"] == "agent"
+            assert sub_payload["progress_url"] == f"http://127.0.0.1:18983/agent-import-cases/{req_id}"
+            assert sub_payload["url"] == sub_payload["progress_url"]
+
+            polled = await session.call_tool("get_visualization_request", {"request_id": req_id})
+            assert polled.isError is False
+            poll_payload = _parse_tool_payload(polled)
+            assert poll_payload["request_id"] == req_id
+            assert poll_payload["status"] == "CREATED"
+            assert poll_payload["stage"] == "queued"
+            assert poll_payload["progress_url"] == sub_payload["progress_url"]
+            assert poll_payload["dataset_url"] is None
+
+            missing = await session.call_tool("get_visualization_request", {"request_id": "nonexistent-id"})
+            assert _parse_tool_error(missing)["error_code"] == "REQUEST_NOT_FOUND"
+
+            # Simulate an approved recipe in DB and verify live viewer_status + recipe reuse without reconnect
+            from sqlalchemy import text as sa_text
+            with engine.begin() as conn:
+                conn.execute(
+                    sa_text(
+                        "INSERT INTO agent_import_recipes VALUES "
+                        "('recipe-custom-1','Custom-TSV','BOTTOM_UP','BOTTOM_UP',1,'2026-01-01T00:00:00Z')"
+                    )
+                )
+                conn.execute(
+                    sa_text(
+                        "INSERT INTO agent_import_recipe_versions "
+                        "(recipe_id,version,parent_case_id,maintenance_task_id,candidate_json,candidate_sha256,created_at) "
+                        "VALUES ('recipe-custom-1',1,:cid,NULL,'{}','sha','2026-01-01T00:00:00Z')"
+                    ),
+                    {"cid": req_id},
+                )
+
+            status_after = _parse_tool_payload(await session.call_tool("viewer_status", {}))
+            assert any(fmt["name"] == "Custom-TSV" for fmt in status_after["integrated_formats"])
+
+            src_dir_2 = tmp_path / "custom_results_2"
+            src_dir_2.mkdir()
+            (src_dir_2 / "custom_psms.tsv").write_text("scan\tpep\n2\tPEPTIDEK\n", encoding="utf-8")
+            reused = await session.call_tool(
+                "submit_visualization_request",
+                {
+                    "source_path": str(src_dir_2),
+                    "data_type": "bottom_up",
+                    "format_name": "Custom-TSV",
+                },
+            )
+            assert reused.isError is False
+            reused_payload = _parse_tool_payload(reused)
+            assert reused_payload["reused_recipe"] is True
+            assert reused_payload["mode"] == "recipe"
+
+            # Verify task_runtime.effective_policy() honors UI-persisted settings with zero OPENAI_* env vars
+            from app.agent_import.task_runtime import effective_policy
+            policy = effective_policy()
+            assert policy["roles"]["research"]["output_limit"] >= 16384
+            assert policy["roles"]["implementation"]["output_limit"] >= 16384
+
+    try:
+        asyncio.run(_run())
+    finally:
+        engine.dispose()
+

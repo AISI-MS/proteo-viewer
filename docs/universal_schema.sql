@@ -53,8 +53,10 @@ CREATE TABLE public.datasets (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     source_dataset_fingerprint character(32),
     source_import_kind character varying(40) DEFAULT 'LEGACY'::character varying NOT NULL,
+    visibility character varying(20) DEFAULT 'PUBLIC'::character varying NOT NULL,
     CONSTRAINT ck_datasets_analysis_mode CHECK (((analysis_mode)::text = ANY ((ARRAY['BOTTOM_UP'::character varying, 'TOP_DOWN'::character varying])::text[]))),
-    CONSTRAINT ck_datasets_status CHECK (((status)::text = ANY ((ARRAY['IMPORTED'::character varying, 'PARSING'::character varying, 'READY'::character varying, 'ERROR'::character varying])::text[])))
+    CONSTRAINT ck_datasets_status CHECK (((status)::text = ANY ((ARRAY['IMPORTED'::character varying, 'PARSING'::character varying, 'READY'::character varying, 'ERROR'::character varying])::text[]))),
+    CONSTRAINT ck_datasets_visibility CHECK (((visibility)::text = ANY ((ARRAY['PUBLIC'::character varying, 'PREVIEW'::character varying])::text[])))
 );
 
 

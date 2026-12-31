@@ -104,6 +104,10 @@ class Settings(BaseSettings):
     import_upload_chunk_bytes: int = Field(default=8_388_608, ge=1)
     #: Enable the controlled unknown-format Agent Case workflow.
     agent_import_enabled: bool = Field(default=True)
+    #: Opt-in flag to expose async Agent Case submission/polling tools over /mcp/.
+    mcp_agent_import_enabled: bool = Field(default=False)
+    #: Allow editing Agent Case model API settings from the web UI (disable on public demos).
+    agent_model_config_ui_enabled: bool = Field(default=True)
     #: Disable on API hosts when using the explicit standalone Worker.
     agent_api_worker_enabled: bool = Field(default=True)
     #: Explicit consent for redacted, allowlisted source excerpts to the research model.

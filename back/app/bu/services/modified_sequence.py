@@ -14,9 +14,26 @@ from xml.etree import ElementTree
 
 _UNIMOD_NAMESPACE = "http://www.unimod.org/xmlns/schema/unimod_2"
 _UNIMOD_TOKEN = re.compile(r"\((?i:unimod):(\d+)\)")
+_PROFORMA_MASS_DELTA = re.compile(r"\[([+-]\d+(?:\.\d+)?)\]")
+_PROFORMA_NTERM_DELTA = re.compile(r"\[([+-]\d+(?:\.\d+)?)\]-")
 _DEFAULT_UNIMOD_XML = (
     Path(__file__).resolve().parents[3] / "third_party" / "unimod" / "unimod.xml"
 )
+
+
+def _match_mod_token(
+    text: str,
+    cursor: int,
+    *,
+    n_terminal: bool = False,
+) -> tuple[re.Match[str], str] | None:
+    if (m := _UNIMOD_TOKEN.match(text, cursor)) is not None:
+        return m, "unimod"
+    if n_terminal and (m := _PROFORMA_NTERM_DELTA.match(text, cursor)) is not None:
+        return m, "delta"
+    if (m := _PROFORMA_MASS_DELTA.match(text, cursor)) is not None:
+        return m, "delta"
+    return None
 
 
 class ModifiedSequenceError(ValueError):
@@ -153,13 +170,22 @@ def parse_modified_sequence(
             )
         return delta
 
+    def token_delta(token_match: re.Match[str], kind: str) -> float:
+        if kind == "delta":
+            val = float(token_match.group(1))
+            if not math.isfinite(val):
+                raise _error("modified_sequence_invalid", "Non-finite mass delta in Modified.Sequence.")
+            return val
+        return delta_for(token_match)
+
     cursor = 0
     n_terminal_delta = 0.0
     modification_count = 0
-    while (token := _UNIMOD_TOKEN.match(text, cursor)) is not None:
-        n_terminal_delta += delta_for(token)
+    while (matched := _match_mod_token(text, cursor, n_terminal=True)) is not None:
+        tok, kind = matched
+        n_terminal_delta += token_delta(tok, kind)
         modification_count += 1
-        cursor = token.end()
+        cursor = tok.end()
 
     residues: list[str] = []
     residue_deltas: list[float] = []
@@ -173,10 +199,11 @@ def parse_modified_sequence(
         residues.append(residue)
         residue_deltas.append(0.0)
         cursor += 1
-        while (token := _UNIMOD_TOKEN.match(text, cursor)) is not None:
-            residue_deltas[-1] += delta_for(token)
+        while (matched := _match_mod_token(text, cursor, n_terminal=False)) is not None:
+            tok, kind = matched
+            residue_deltas[-1] += token_delta(tok, kind)
             modification_count += 1
-            cursor = token.end()
+            cursor = tok.end()
 
     parsed_sequence = "".join(residues)
     if parsed_sequence != expected:

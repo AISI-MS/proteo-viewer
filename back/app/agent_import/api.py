@@ -41,6 +41,11 @@ from app.agent_import.schemas import (
     AgentNotificationCountOut,
     AgentNotificationOut,
 )
+from app.agent_import.model_settings import (
+    get_public_model_settings,
+    save_model_settings,
+    test_model_connection,
+)
 from app.agent_import.workflow import AgentImportWorkflow
 from app.core.config import settings
 from app.dataset_capabilities import validate_capability_report
@@ -60,6 +65,51 @@ class RevisionRollbackIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision_id: str = Field(min_length=1, max_length=80)
     expected_base: str = Field(min_length=1, max_length=80)
+
+
+class ModelSettingsUpdateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    base_url: str = Field(min_length=1, max_length=500)
+    model: str = Field(min_length=1, max_length=160)
+    api_key: str | None = Field(default=None, max_length=500)
+    clear_api_key: bool = False
+    reasoning_effort: str | None = Field(default=None, max_length=16)
+    max_output_tokens: int | None = Field(default=None, ge=1024, le=65536)
+
+
+class ModelSettingsTestIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    base_url: str | None = Field(default=None, max_length=500)
+    model: str | None = Field(default=None, max_length=160)
+    api_key: str | None = Field(default=None, max_length=500)
+
+
+@router.get("/agent-import/model-settings")
+def get_agent_model_settings() -> dict[str, Any]:
+    return get_public_model_settings()
+
+
+@router.put("/agent-import/model-settings")
+def put_agent_model_settings(body: ModelSettingsUpdateIn) -> dict[str, Any]:
+    try:
+        return save_model_settings(
+            base_url=body.base_url,
+            model=body.model,
+            api_key=body.api_key,
+            clear_api_key=body.clear_api_key,
+            reasoning_effort=body.reasoning_effort,
+            max_output_tokens=body.max_output_tokens,
+        )
+    except AgentImportError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/agent-import/model-settings/test")
+def post_agent_model_settings_test(body: ModelSettingsTestIn) -> dict[str, Any]:
+    try:
+        return test_model_connection(base_url=body.base_url, model=body.model, api_key=body.api_key)
+    except AgentImportError as exc:
+        raise _http_error(exc) from exc
 
 
 @router.get("/agent-import-cases/{case_id}/revisions")
@@ -179,6 +229,11 @@ def _service() -> CaseService:
 
 
 def _case_out(case: CaseRecord) -> AgentCaseOut:
+    from app.agent_import.preview_store import get_active_preview
+
+    preview = None
+    if case.status.value == "READY_FOR_REVIEW" and not case.ever_published and case.dataset_id is None:
+        preview = get_active_preview(_service().engine, case.case_id)
     return AgentCaseOut(
         progress=case.progress_payload,
         case_id=case.case_id,
@@ -200,6 +255,8 @@ def _case_out(case: CaseRecord) -> AgentCaseOut:
         verification=_verification_out(case),
         dataset_id=case.dataset_id,
         dataset_slug=case.dataset_slug,
+        preview_dataset_id=int(preview["dataset_id"]) if preview else None,
+        preview_dataset_slug=str(preview["dataset_slug"]) if preview else None,
         created_at=case.created_at,
         updated_at=case.updated_at,
         deadline_at=case.deadline_at,
@@ -387,13 +444,38 @@ def post_agent_message(
     return _case_out(case)
 
 
+@router.get("/agent-import-cases/{case_id}/preview-dataset")
+def get_agent_case_preview_dataset(case_id: str) -> dict[str, Any]:
+    from app.agent_import.preview_store import get_active_preview
+
+    service = _service()
+    try:
+        case = service.get_case(case_id)
+    except AgentImportError as exc:
+        raise _http_error(exc) from exc
+    if case.status.value != "READY_FOR_REVIEW" or case.ever_published or case.dataset_id is not None:
+        raise HTTPException(404, detail={"code": "AGENT_PREVIEW_NOT_AVAILABLE", "message": "No active preview dataset for this Case."})
+    preview = get_active_preview(service.engine, case.case_id)
+    if preview is None or str(preview["candidate_sha256"]).casefold() != str(case.candidate_zp_sha256 or "").casefold():
+        raise HTTPException(404, detail={"code": "AGENT_PREVIEW_NOT_AVAILABLE", "message": "No active preview dataset for this Case."})
+    return {
+        "case_id": case.case_id,
+        "version": case.version,
+        "dataset_id": int(preview["dataset_id"]),
+        "dataset_slug": str(preview["dataset_slug"]),
+        "candidate_sha256": str(preview["candidate_sha256"]),
+        "expires_at": str(preview["expires_at"]),
+    }
+
+
 @router.post("/agent-import-cases/{case_id}/review/approve", response_model=AgentCaseOut)
 def approve_agent_case(
     case_id: str,
     if_match: str | None = Header(default=None, alias="If-Match"),
 ) -> AgentCaseOut:
+    service = _service()
     try:
-        case = AgentImportWorkflow(service=_service()).approve_case(
+        case = AgentImportWorkflow(service=service).approve_case(
             case_id,
             expected_version=_expected_version(if_match),
         )

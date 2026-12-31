@@ -9,6 +9,7 @@ from app.api.deps import get_db
 from app.bu.deps import require_bu_dataset
 from app.bu.q_value_filter import resolve_q_value_cutoff
 from app.bu.services.overview_service import get_overview, get_rt_mz_heatmap
+from app.bu.services.summary_charts_service import get_summary_charts
 from app.schemas import BuOverviewOut, BuRtMzHeatmapOut
 
 router = APIRouter()
@@ -18,6 +19,12 @@ router = APIRouter()
 def overview(slug: str, session: Session = Depends(get_db)) -> BuOverviewOut:
     dataset = require_bu_dataset(session, slug)
     return get_overview(session, dataset)
+
+
+@router.get("/datasets/{slug}/summary-charts")
+def summary_charts(slug: str, session: Session = Depends(get_db)) -> dict:
+    dataset = require_bu_dataset(session, slug)
+    return get_summary_charts(session, dataset)
 
 
 @router.get("/datasets/{slug}/overview/rt-mz", response_model=BuRtMzHeatmapOut)

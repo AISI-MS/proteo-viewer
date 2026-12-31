@@ -44,7 +44,16 @@ def request_model_json(url: str, *, method: str, api_key: str, body: dict | None
 
 
 def _bounded_child(encoded: bytes, *, timeout: float) -> dict:
-    env = {name: os.environ[name] for name in ("SystemRoot", "WINDIR", "TEMP", "TMP", "PATHEXT") if name in os.environ}
+    env = {
+        name: os.environ[name]
+        for name in (
+            "SystemRoot", "WINDIR", "TEMP", "TMP", "PATHEXT",
+            "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+            "http_proxy", "https_proxy", "no_proxy",
+            "SSL_CERT_FILE", "SSL_CERT_DIR",
+        )
+        if name in os.environ
+    }
     env.update({"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"})
     flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
     lifetime = ProcessLifetime()

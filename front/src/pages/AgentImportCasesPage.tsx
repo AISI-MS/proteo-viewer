@@ -6,9 +6,32 @@ import { PageLoading } from "@/components/common/page-loading";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { fetchAgentImportCases } from "@/features/agent-import/api";
+import { ModelSettingsBar } from "@/features/agent-import/ModelSettingsBar";
 import { TransitionLink, usePageTransitionReady } from "@/features/page-transition";
 
 const TERMINAL_STATUSES = new Set(["SUCCESS", "FAILED", "STOPPED"]);
+
+const STATUS_LABELS: Record<string, string> = {
+  CREATED: "排队中",
+  ANALYZING: "分析中",
+  STRATEGY_READY: "规划中",
+  BUILDING: "校验方案",
+  VERIFYING: "转换校验",
+  READY_FOR_REVIEW: "待确认",
+  NEEDS_USER: "需补充",
+  SUCCESS: "已完成",
+  FAILED: "失败",
+  STOPPING: "停止中",
+  STOPPED: "已停止",
+};
+
+const CATEGORY_LABELS: Record<string, string> = {
+  BOTTOM_UP: "Bottom-Up",
+  TOP_DOWN: "Top-Down",
+  DIA: "DIA",
+  TMT: "TMT",
+};
+const formatCategory = (raw: string): string => CATEGORY_LABELS[raw.toUpperCase()] ?? raw;
 
 function statusVariant(status: string): "default" | "outline" | "secondary" | "success" | "destructive" {
   if (status === "SUCCESS") return "success";
@@ -23,7 +46,7 @@ export function AgentImportCasesPage() {
     queryFn: fetchAgentImportCases,
     refetchInterval: (query) => {
       const cases = query.state.data;
-      return cases?.some((item) => !TERMINAL_STATUSES.has(item.status)) ? 1_500 : false;
+      return cases?.some((item) => !TERMINAL_STATUSES.has(item.status)) ? 2_000 : false;
     },
   });
   usePageTransitionReady(!isLoading);
@@ -31,38 +54,41 @@ export function AgentImportCasesPage() {
   return (
     <>
       <PageHeader
-        title="Agent import cases"
-        description="Track unknown-format analysis, inspect the generated .zp candidate, and approve it before dataset registration."
-        crumbs={[{ label: "Datasets", to: "/datasets" }, { label: "Agent cases" }]}
+        title="Agent Cases"
+        description="未知格式自动适配与可视化导入任务"
+        crumbs={[{ label: "Datasets", to: "/datasets" }, { label: "Agent Cases" }]}
       />
+
+      <ModelSettingsBar />
 
       {isLoading && <PageLoading />}
       {error && !data && (
-        <Card><CardContent className="p-6 text-sm text-destructive">Failed to load Agent import cases.</CardContent></Card>
+        <Card><CardContent className="p-6 text-sm text-destructive">无法加载任务列表。</CardContent></Card>
       )}
       {data?.length === 0 && (
-        <Card><CardContent className="p-10 text-center text-sm text-muted-foreground">No Agent import cases yet.</CardContent></Card>
+        <Card><CardContent className="p-10 text-center text-sm text-muted-foreground">暂无自动适配任务</CardContent></Card>
       )}
       {data && data.length > 0 && (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {data.map((item) => (
             <TransitionLink key={item.case_id} to={`/agent-import-cases/${item.case_id}`} className="group">
               <Card className="h-full border-border/60 transition-colors hover:border-primary/40">
-                <CardHeader>
-                  <div className="flex items-start justify-between gap-3">
+                <CardHeader className="pb-3">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <Bot className="h-5 w-5 text-primary" />
-                      <Badge variant={statusVariant(item.status)}>{item.status.replaceAll("_", " ")}</Badge>
+                      <Bot className="h-4 w-4 text-primary" />
+                      <Badge variant={statusVariant(item.status)}>
+                        {STATUS_LABELS[item.status] ?? item.status}
+                      </Badge>
                     </div>
-                    <ChevronRight className="h-4 w-4 text-muted-foreground transition-transform group-hover:translate-x-1" />
+                    <ChevronRight className="h-4 w-4 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
                   </div>
-                  <CardTitle className="pt-2 text-lg">{item.source_profile}</CardTitle>
-                  <CardDescription>{item.analysis_category.replaceAll("_", " ")}</CardDescription>
+                  <CardTitle className="pt-2 text-base">{item.source_profile}</CardTitle>
+                  <CardDescription className="text-xs">{formatCategory(item.analysis_category)}</CardDescription>
                 </CardHeader>
-                <CardContent className="space-y-2 text-xs text-muted-foreground">
-                  <div className="font-mono">{item.case_id}</div>
-                  <div>Attempts: {item.autonomous_attempt_used} autonomous / {item.guided_attempt_no} guided</div>
-                  <div>Updated: {new Date(item.updated_at).toLocaleString()}</div>
+                <CardContent className="flex items-center justify-between text-xs text-muted-foreground">
+                  <span className="font-mono">{item.case_id.slice(0, 8)}</span>
+                  <span>{new Date(item.updated_at).toLocaleTimeString("zh-CN", { hour12: false })}</span>
                 </CardContent>
               </Card>
             </TransitionLink>

@@ -237,6 +237,8 @@ export interface AgentImportCaseOut {
   }) | null;
   dataset_id: number | null;
   dataset_slug: string | null;
+  preview_dataset_id?: number | null;
+  preview_dataset_slug?: string | null;
   created_at: string;
   updated_at: string;
   deadline_at?: string | null;
